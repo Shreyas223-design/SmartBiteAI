@@ -1,38 +1,55 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import api from '../utils/api';
 
 const Dashboard = () => {
   const { user } = useAuth();
+  const [loading, setLoading] = useState(true);
+  const [statsData, setStatsData] = useState({
+    totalFoods: 0,
+    expiredFoods: 0,
+    expiringSoon: 0,
+    expiringThisWeek: 0,
+    healthyFoods: 0
+  });
+
+  useEffect(() => {
+    const fetchStats = async () => {
+      try {
+        const res = await api.get('/api/foods/stats/dashboard');
+        if (res.data?.success) {
+          setStatsData(res.data.data || {});
+        }
+      } catch (e) {
+        // silently fail; keep zeros
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchStats();
+  }, []);
 
   const stats = [
     {
       name: 'Total Food Items',
-      value: '0',
-      change: '+0%',
-      changeType: 'increase',
+      value: String(statsData.totalFoods || 0),
       icon: '🍎'
     },
     {
-      name: 'Expiring Soon',
-      value: '0',
-      change: '+0%',
-      changeType: 'increase',
+      name: 'Expired Items',
+      value: String(statsData.expiredFoods || 0),
+      icon: '🗓️'
+    },
+    {
+      name: 'Expiring Soon (≤ 3 days)',
+      value: String(statsData.expiringSoon || 0),
       icon: '⚠️'
     },
     {
-      name: 'Health Risks',
-      value: '0',
-      change: '+0%',
-      changeType: 'increase',
-      icon: '🚨'
-    },
-    {
-      name: 'Nutrition Score',
-      value: 'N/A',
-      change: '+0%',
-      changeType: 'increase',
-      icon: '📊'
+      name: 'Expiring This Week',
+      value: String(statsData.expiringThisWeek || 0),
+      icon: '📅'
     }
   ];
 
@@ -57,6 +74,13 @@ const Dashboard = () => {
       href: '/profile',
       icon: '👤',
       color: 'bg-purple-500'
+    },
+    {
+      name: 'AI Chef',
+      description: 'Generate recipes from your inventory with AI',
+      href: '/smart-recipes',
+      icon: '🧑‍🍳',
+      color: 'bg-indigo-500'
     }
   ];
 
@@ -90,7 +114,7 @@ const Dashboard = () => {
                       {stat.name}
                     </dt>
                     <dd className="text-lg font-medium text-gray-900">
-                      {stat.value}
+                      {loading ? '—' : stat.value}
                     </dd>
                   </dl>
                 </div>
@@ -168,8 +192,8 @@ const Dashboard = () => {
           💡 Health Tip of the Day
         </h3>
         <p className="text-gray-700">
-          "Regularly checking food expiry dates and understanding nutrition labels 
-          can help you make healthier choices and reduce food waste. Start by 
+          "Regularly checking food expiry dates and understanding nutrition labels
+          can help you make healthier choices and reduce food waste. Start by
           adding your first food item to track its expiry and nutritional value!"
         </p>
       </div>

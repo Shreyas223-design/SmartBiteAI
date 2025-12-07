@@ -1,15 +1,19 @@
-import React, { useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useRef, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../utils/api';
 import toast from 'react-hot-toast';
 
 const AddFood = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const fileInputRef = useRef(null);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   
-  const [activeTab, setActiveTab] = useState('scan'); // scan, photo, manual
+  const editId = searchParams.get('edit');
+  const isEditMode = !!editId;
+  
+  const [activeTab, setActiveTab] = useState('manual'); // scan, photo, manual
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState('');
   const [cameraStream, setCameraStream] = useState(null);
@@ -18,6 +22,10 @@ const AddFood = () => {
   const [nutritionData, setNutritionData] = useState(null);
   const [healthRisks, setHealthRisks] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const searchAbortControllerRef = useRef(null);
   
   const [formData, setFormData] = useState({
     name: '',
@@ -25,15 +33,16 @@ const AddFood = () => {
     barcode: '',
     category: '',
     quantity: { amount: '', unit: 'pieces' },
+    quantityInput: '', // for values like 10gm, 20gm, 30gm
+    productUnits: '', // food product units
     expiryDate: '',
-    bestBeforeDate: '',
     manufacturedDate: '',
     shelfLife: { value: '', unit: 'months' },
     ingredients: '',
     allergens: [],
     location: 'pantry',
     notes: '',
-    estimatedValue: '',
+    estimatedValue: '', // in INR
     dateCalculationMode: 'direct' // 'direct', 'calculated'
   });
 
@@ -101,6 +110,70 @@ const AddFood = () => {
   const locations = [
     'pantry', 'refrigerator', 'freezer', 'cabinet', 'counter'
   ];
+
+  // Load food data when in edit mode
+  useEffect(() => {
+    if (isEditMode && editId) {
+      loadFoodData(editId);
+    }
+  }, [isEditMode, editId]);
+
+  const loadFoodData = async (foodId) => {
+    setIsLoading(true);
+    try {
+      const response = await api.get(`/api/foods/${foodId}`);
+      if (response.data.success) {
+        const food = response.data.data;
+        
+        // Safely set form data with proper defaults
+        setFormData({
+          name: food.name || '',
+          brand: food.brand || '',
+          barcode: food.barcode || '',
+          category: food.category || '',
+          quantity: {
+            amount: food.quantity?.amount || '',
+            unit: food.quantity?.unit || 'pieces'
+          },
+          quantityInput: food.quantityInput || '',
+          productUnits: food.productUnits || '',
+          expiryDate: food.expiryDate ? food.expiryDate.split('T')[0] : '',
+          manufacturedDate: food.manufacturedDate ? food.manufacturedDate.split('T')[0] : '',
+          shelfLife: {
+            value: food.shelfLife?.value || '',
+            unit: food.shelfLife?.unit || 'months'
+          },
+          ingredients: food.ingredients ? (Array.isArray(food.ingredients) ? food.ingredients.join(', ') : food.ingredients) : '',
+          allergens: Array.isArray(food.allergens) ? food.allergens : (food.allergens ? [food.allergens] : []),
+          location: food.location || 'pantry',
+          notes: food.notes || '',
+          estimatedValue: food.estimatedValue || '',
+          dateCalculationMode: 'direct'
+        });
+        
+        // Safely set nutrition data
+        if (food.nutrition && typeof food.nutrition === 'object') {
+          setNutritionData(food.nutrition);
+        }
+        
+        // Safely set health risks data
+        if (food.healthRisks && typeof food.healthRisks === 'object') {
+          setHealthRisks(food.healthRisks);
+        }
+        
+        toast.success('Food data loaded for editing');
+      } else {
+        throw new Error('Failed to load food data');
+      }
+    } catch (error) {
+      console.error('Failed to load food data:', error);
+      toast.error('Failed to load food data for editing');
+      // Navigate back to inventory if loading fails
+      navigate('/inventory');
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   // Start camera for barcode scanning
   const startCamera = async () => {
@@ -228,7 +301,6 @@ const AddFood = () => {
         setFormData(prev => ({
           ...prev,
           expiryDate: dates.expiry || prev.expiryDate,
-          bestBeforeDate: dates.bestBefore || prev.bestBeforeDate,
           manufacturedDate: dates.manufactured || prev.manufacturedDate
         }));
         
@@ -273,7 +345,6 @@ const AddFood = () => {
         setFormData(prev => ({
           ...prev,
           expiryDate: dates?.expiry || prev.expiryDate,
-          bestBeforeDate: dates?.bestBefore || prev.bestBeforeDate,
           manufacturedDate: dates?.manufactured || prev.manufacturedDate
         }));
         
@@ -344,6 +415,127 @@ const AddFood = () => {
     }
   };
 
+  // Cancel search
+  const cancelSearch = () => {
+    if (searchAbortControllerRef.current) {
+      searchAbortControllerRef.current.abort();
+      searchAbortControllerRef.current = null;
+    }
+    setIsSearching(false);
+    toast.info('Search cancelled');
+  };
+
+  // Search products by name
+  const handleProductSearch = async () => {
+    if (!searchQuery.trim()) { 
+      toast.error('Enter a product name'); 
+      return; 
+    }
+    
+    // Cancel any existing search
+    if (searchAbortControllerRef.current) {
+      searchAbortControllerRef.current.abort();
+    }
+    
+    // Create new abort controller for this search
+    const abortController = new AbortController();
+    searchAbortControllerRef.current = abortController;
+    
+    setIsSearching(true);
+    setSearchResults([]);
+    
+    // Create a timeout promise that rejects after 15 seconds (backend returns basic product at 12s)
+    const timeoutPromise = new Promise((_, reject) => {
+      setTimeout(() => {
+        if (!abortController.signal.aborted) {
+          reject(new Error('Search timeout - service is taking too long'));
+        }
+      }, 15000);
+    });
+    
+    try {
+      // Race between the API call and timeout
+      const resp = await Promise.race([
+        api.get('/api/foods/search/products', { 
+          params: { query: searchQuery.trim(), limit: 12 },
+          timeout: 15000, // 15 second timeout (backend returns basic product at 12s if APIs fail)
+          signal: abortController.signal
+        }),
+        timeoutPromise
+      ]);
+      
+      // Check if request was aborted
+      if (abortController.signal.aborted) {
+        return;
+      }
+      
+      if (resp.data && resp.data.success) {
+        const products = resp.data.products || resp.data.data?.products || [];
+        if (products.length > 0) {
+          setSearchResults(products);
+          const source = resp.data.source || '';
+          const note = resp.data.note || '';
+          
+          if (note) {
+            // Basic product entry created - show info message
+            toast.success(`Product entry created. ${note}`, { duration: 5000 });
+          } else {
+            toast.success(`Found ${products.length} product${products.length === 1 ? '' : 's'}${source ? ` from ${source}` : ''}`);
+          }
+        } else {
+          setSearchResults([]);
+          toast.error(resp.data.error || 'No products found. Try a different search term.');
+        }
+      } else {
+        setSearchResults([]);
+        const errorMsg = resp.data?.error || resp.data?.message || 'No products found';
+        toast.error(errorMsg);
+      }
+    } catch (err) {
+      // Don't show error if request was cancelled
+      if (abortController.signal.aborted || err.name === 'AbortError' || err.message === 'canceled') {
+        return;
+      }
+      
+      console.error('Product search failed:', err);
+      setSearchResults([]);
+      
+      // Handle different error types
+      let errorMsg = 'Failed to search products. ';
+      
+      if (err.code === 'ECONNREFUSED' || err.message?.includes('Cannot connect') || !err.response) {
+        errorMsg = 'Cannot connect to server. Please check if the backend is running. You can still add products manually.';
+        toast.error(errorMsg, { duration: 6000 });
+        // Still allow manual entry
+        setActiveTab('manual');
+        return;
+      } else if (err.code === 'ECONNABORTED' || err.message?.includes('timeout') || err.message?.includes('Search timeout')) {
+        errorMsg = 'Search timed out. You can still add the product manually using the "Manual Entry" tab.';
+        toast.error(errorMsg, { duration: 5000 });
+        // Suggest manual entry
+        setActiveTab('manual');
+        return;
+      } else if (err.response?.status === 500) {
+        errorMsg = 'Server error. Please try again or add the product manually.';
+      } else if (err.response?.data?.error) {
+        errorMsg = err.response.data.error;
+      } else if (err.response?.data?.message) {
+        errorMsg = err.response.data.message;
+      } else if (err.message) {
+        errorMsg += err.message;
+      } else {
+        errorMsg = 'Please try again or add the product manually.';
+      }
+      
+      toast.error(errorMsg, { duration: 5000 });
+    } finally {
+      if (!abortController.signal.aborted) {
+        setIsSearching(false);
+        searchAbortControllerRef.current = null;
+      }
+    }
+  };
+
   // Handle input changes
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -406,36 +598,46 @@ const AddFood = () => {
       
       console.log('Submitting food data:', submitData);
       
-      const response = await api.post('/api/foods/enhanced', submitData);
+      let response;
+      if (isEditMode) {
+        response = await api.put(`/api/foods/${editId}`, submitData);
+      } else {
+        response = await api.post('/api/foods/enhanced', submitData);
+      }
       
       if (response.data.success) {
-        toast.success('Food item added successfully! 🎉');
-        // Reset form
-        setFormData({
-          name: '',
-          brand: '',
-          category: '',
-          quantity: 1,
-          unit: 'pieces',
-          expiryDate: '',
-          bestBeforeDate: '',
-          manufacturedDate: '',
-          barcode: '',
-          ingredients: '',
-          allergens: '',
-          storageLocation: '',
-          notes: '',
-          dateCalculationMode: 'direct',
-          shelfLife: {
-            value: '',
-            unit: 'months'
-          }
-        });
-        setNutritionData(null);
-        setHealthRisks(null);
+        toast.success(isEditMode ? 'Food item updated successfully! 🎉' : 'Food item added successfully! 🎉');
+        
+        if (!isEditMode) {
+          // Reset form only for new items
+          setFormData({
+            name: '',
+            brand: '',
+            category: '',
+            quantity: 1,
+            unit: 'pieces',
+            quantityInput: '',
+            productUnits: '',
+            expiryDate: '',
+            manufacturedDate: '',
+            barcode: '',
+            ingredients: '',
+            allergens: [],
+            storageLocation: '',
+            notes: '',
+            dateCalculationMode: 'direct',
+            shelfLife: {
+              value: '',
+              unit: 'months'
+            }
+          });
+          setNutritionData(null);
+          setHealthRisks(null);
+        }
+        
         navigate('/inventory');
       } else {
-        throw new Error(response.data.message || 'Failed to add food item');
+        throw new Error(response.data.message || `Failed to ${isEditMode ? 'update' : 'add'} food item`);
       }
     } catch (error) {
       console.error('Add food failed:', error);
@@ -451,7 +653,7 @@ const AddFood = () => {
       <div className="bg-white shadow rounded-lg">
         <div className="px-4 py-5 sm:p-6">
           <h1 className="text-3xl font-bold text-gray-900 mb-6">
-            🍎 Add Food Item
+            {isEditMode ? '✏️ Edit Food Item' : '🍎 Add Food Item'}
           </h1>
           
           {/* Tab Navigation */}
@@ -460,6 +662,7 @@ const AddFood = () => {
               {[
                 { id: 'scan', name: 'Barcode Scan', icon: '📱' },
                 { id: 'photo', name: 'Photo OCR', icon: '📷' },
+                { id: 'search', name: 'Search by Name', icon: '🔎' },
                 { id: 'manual', name: 'Manual Entry', icon: '✏️' }
               ].map((tab) => (
                 <button
@@ -623,6 +826,118 @@ const AddFood = () => {
             </div>
           )}
 
+          {/* Search by Name Tab */}
+          {activeTab === 'search' && (
+            <div className="space-y-6">
+              <div className="text-center">
+                <div className="mb-4">
+                  <span className="text-6xl">🔎</span>
+                </div>
+                <h3 className="text-lg font-medium text-gray-900 mb-2">
+                  Search Products by Name
+                </h3>
+                <p className="text-gray-600 mb-4">
+                  Find food products by name and quickly pre-fill details
+                </p>
+                {isSearching && (
+                  <p className="text-sm text-blue-600 mb-2">
+                    ⏳ Searching... This may take a few seconds. You can cancel if needed.
+                  </p>
+                )}
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyPress={(e) => {
+                      if (e.key === 'Enter' && searchQuery.trim() && !isSearching) {
+                        e.preventDefault();
+                        handleProductSearch();
+                      }
+                    }}
+                    placeholder="e.g., Amul milk, Maggi noodles, Parle-G"
+                    className="w-full sm:w-96 border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500 px-4 py-2"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleProductSearch}
+                      className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={isSearching || !searchQuery.trim()}
+                    >
+                      {isSearching ? (
+                        <span className="flex items-center gap-2">
+                          <span className="animate-spin">⏳</span>
+                          Searching...
+                        </span>
+                      ) : (
+                        'Search'
+                      )}
+                    </button>
+                    {isSearching && (
+                      <button
+                        onClick={cancelSearch}
+                        className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Results */}
+              <div>
+                {searchResults.length === 0 ? (
+                  <div className="text-center text-sm text-gray-500">No results yet</div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {searchResults.map((p, idx) => (
+                      <div key={idx} className="border rounded-lg p-4 hover:shadow cursor-pointer"
+                        onClick={async () => {
+                          setFormData(prev => ({
+                            ...prev,
+                            name: p.name || prev.name,
+                            brand: p.brand || prev.brand,
+                            barcode: p.barcode || prev.barcode,
+                            category: p.category || prev.category
+                          }));
+                          toast.success('Product selected. You can review and save.');
+                          // Optionally fetch nutrition by name to prefill
+                          try {
+                            const n = p.name || '';
+                            if (n) {
+                              const nutritionResp = await api.get('/api/foods/nutrition/lookup', { params: { name: n } });
+                              if (nutritionResp.data.success) {
+                                setNutritionData(nutritionResp.data.data);
+                              }
+                            }
+                          } catch (e) {
+                            console.log('Nutrition lookup by name failed');
+                          }
+                          setActiveTab('manual');
+                        }}
+                      >
+                        <div className="flex items-start space-x-3">
+                          {p.image ? (
+                            <img src={p.image} alt={p.name} className="w-12 h-12 object-cover rounded" />
+                          ) : (
+                            <div className="w-12 h-12 bg-gray-100 rounded flex items-center justify-center text-lg">🍽️</div>
+                          )}
+                          <div className="flex-1">
+                            <div className="font-medium text-gray-900 line-clamp-1">{p.name || 'Unknown Product'}</div>
+                            <div className="text-xs text-gray-500">{p.brand || '—'}</div>
+                            <div className="text-xs text-gray-400">{p.barcode || ''}</div>
+                            {p.category && <div className="text-xs text-gray-500">{p.category}</div>}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Manual Entry Tab */}
           {activeTab === 'manual' && (
             <form onSubmit={handleSubmit} className="space-y-6">
@@ -724,6 +1039,37 @@ const AddFood = () => {
                 </div>
               </div>
 
+              {/* Additional Quantity Information */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Quantity Input
+                  </label>
+                  <input
+                    type="text"
+                    name="quantityInput"
+                    value={formData.quantityInput}
+                    onChange={handleInputChange}
+                    className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
+                    placeholder="e.g., 10gm, 20gm, 30gm"
+                  />
+                </div>
+                
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Food Product Units
+                  </label>
+                  <input
+                    type="text"
+                    name="productUnits"
+                    value={formData.productUnits}
+                    onChange={handleInputChange}
+                    className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
+                    placeholder="e.g., Pack of 6, Family size, Single serve"
+                  />
+                </div>
+              </div>
+
               {/* Date Entry Mode Selection */}
               <div className="mb-6">
                 <label className="block text-sm font-medium text-gray-700 mb-3">
@@ -757,7 +1103,7 @@ const AddFood = () => {
 
               {/* Direct Date Entry Mode */}
               {formData.dateCalculationMode === 'direct' && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">
                       Expiry Date *
@@ -768,19 +1114,6 @@ const AddFood = () => {
                       value={formData.expiryDate}
                       onChange={handleInputChange}
                       required
-                      className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
-                    />
-                  </div>
-                  
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Best Before Date
-                    </label>
-                    <input
-                      type="date"
-                      name="bestBeforeDate"
-                      value={formData.bestBeforeDate}
-                      onChange={handleInputChange}
                       className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
                     />
                   </div>
@@ -891,7 +1224,7 @@ const AddFood = () => {
                 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Estimated Value ($)
+                    Estimated Value (₹ INR)
                   </label>
                   <input
                     type="number"
@@ -901,7 +1234,7 @@ const AddFood = () => {
                     min="0"
                     step="0.01"
                     className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
-                    placeholder="5.99"
+                    placeholder="99.99"
                   />
                 </div>
               </div>
@@ -949,7 +1282,7 @@ const AddFood = () => {
                     ⚠️ Health Risk Detected
                   </h4>
                   <div className="mt-2 space-y-1">
-                    {healthRisks.recommendations.map((rec, index) => (
+                    {healthRisks.recommendations && healthRisks.recommendations.map((rec, index) => (
                       <p key={index} className={`text-sm ${
                         healthRisks.overallRisk === 'harmful' ? 'text-red-700' :
                         healthRisks.overallRisk === 'risky' ? 'text-yellow-700' :
@@ -963,29 +1296,38 @@ const AddFood = () => {
               )}
 
               {/* Nutrition Data Display */}
-              {nutritionData && (
-                <div className="bg-green-50 border border-green-200 p-4 rounded-md">
-                  <h4 className="font-medium text-green-800 mb-2">✅ Nutrition Information Found</h4>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                    <div>
-                      <span className="font-medium">Calories:</span>
-                      <span className="ml-1">{nutritionData.macronutrients?.calories || 0}</span>
-                    </div>
-                    <div>
-                      <span className="font-medium">Protein:</span>
-                      <span className="ml-1">{nutritionData.macronutrients?.protein || 0}g</span>
-                    </div>
-                    <div>
-                      <span className="font-medium">Carbs:</span>
-                      <span className="ml-1">{nutritionData.macronutrients?.carbohydrates || 0}g</span>
-                    </div>
-                    <div>
-                      <span className="font-medium">Fat:</span>
-                      <span className="ml-1">{nutritionData.macronutrients?.fat || 0}g</span>
+              {nutritionData && (() => {
+                // Normalize to a display shape supporting either API format (macronutrients/micronutrients)
+                // or stored flat schema (calories, protein, ...)
+                const mac = nutritionData.macronutrients || nutritionData;
+                const calories = mac?.calories ?? nutritionData.calories ?? 0;
+                const protein = mac?.protein ?? nutritionData.protein ?? 0;
+                const carbs = mac?.carbohydrates ?? nutritionData.carbohydrates ?? 0;
+                const fat = mac?.fat ?? nutritionData.fat ?? 0;
+                return (
+                  <div className="bg-green-50 border border-green-200 p-4 rounded-md">
+                    <h4 className="font-medium text-green-800 mb-2">✅ Nutrition Information Found</h4>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                      <div>
+                        <span className="font-medium">Calories:</span>
+                        <span className="ml-1">{Number(calories) || 0}</span>
+                      </div>
+                      <div>
+                        <span className="font-medium">Protein:</span>
+                        <span className="ml-1">{Number(protein) || 0}g</span>
+                      </div>
+                      <div>
+                        <span className="font-medium">Carbs:</span>
+                        <span className="ml-1">{Number(carbs) || 0}g</span>
+                      </div>
+                      <div>
+                        <span className="font-medium">Fat:</span>
+                        <span className="ml-1">{Number(fat) || 0}g</span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Submit Button */}
               <div className="flex justify-end space-x-4">
@@ -1001,7 +1343,7 @@ const AddFood = () => {
                   disabled={isLoading}
                   className="px-6 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 disabled:opacity-50 transition-colors"
                 >
-                  {isLoading ? 'Adding...' : 'Add Food Item'}
+                  {isLoading ? (isEditMode ? 'Updating...' : 'Adding...') : (isEditMode ? 'Update Food Item' : 'Add Food Item')}
                 </button>
               </div>
             </form>

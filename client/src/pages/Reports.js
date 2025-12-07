@@ -17,6 +17,13 @@ const Reports = () => {
     fetchHealthInsights();
   }, []);
 
+  // Refetch nutrition when user opens the Nutrition tab to allow on-demand enrichment
+  useEffect(() => {
+    if (activeTab === 'nutrition') {
+      fetchNutritionReport();
+    }
+  }, [activeTab]);
+
   const fetchDashboardData = async () => {
     try {
       const response = await api.get('/api/reports/dashboard');
@@ -44,15 +51,20 @@ const Reports = () => {
     }
   };
 
-  const fetchNutritionReport = async () => {
+  const fetchNutritionReport = async (attempts = 2) => {
     try {
-      const response = await api.get('/api/reports/nutrition');
-      
+      const response = await api.get('/api/reports/nutrition', {
+        params: { enrich: true, limit: 50, persist: true }
+      });
       if (response.data.success) {
         setNutritionReport(response.data.data);
       }
     } catch (error) {
       console.error('Failed to fetch nutrition report:', error);
+      if (attempts > 0) {
+        // Small delay, then retry
+        setTimeout(() => fetchNutritionReport(attempts - 1), 800);
+      }
     }
   };
 
@@ -68,32 +80,19 @@ const Reports = () => {
     }
   };
 
-  const exportCSV = async () => {
-    try {
-      const response = await api.get('/api/reports/export/csv', { responseType: 'blob' });
-      
-      const url = window.URL.createObjectURL(new Blob([response.data]));
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `smartbite-report-${new Date().toISOString().split('T')[0]}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      
-      toast.success('CSV report downloaded successfully');
-    } catch (error) {
-      console.error('Failed to export CSV:', error);
-      toast.error('Failed to export CSV report');
-    }
-  };
+  // CSV export removed per requirement; only PDF is supported now.
 
   const exportPDF = async () => {
     try {
-      const response = await api.get('/api/reports/export/pdf');
-      
-      if (response.data.success) {
-        toast.success('PDF report generated (download feature coming soon)');
-      }
+      const response = await api.get('/api/reports/export/pdf', { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `smartbite-report-${new Date().toISOString().split('T')[0]}.pdf`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      toast.success('PDF report downloaded successfully');
     } catch (error) {
       console.error('Failed to export PDF:', error);
       toast.error('Failed to export PDF report');
@@ -125,12 +124,6 @@ const Reports = () => {
               📊 Reports & Analytics
             </h1>
             <div className="flex space-x-2">
-              <button
-                onClick={exportCSV}
-                className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
-              >
-                📄 Export CSV
-              </button>
               <button
                 onClick={exportPDF}
                 className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors"
@@ -256,24 +249,36 @@ const Reports = () => {
           {activeTab === 'waste' && (
             <div className="space-y-6">
               {/* Waste Summary */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
                 <div className="bg-red-50 p-6 rounded-lg">
                   <div className="text-3xl font-bold text-red-600">
                     {wasteAnalysis.summary?.totalExpired || 0}
                   </div>
                   <div className="text-sm text-red-800">Items Wasted</div>
                 </div>
+                <div className="bg-purple-50 p-6 rounded-lg">
+                  <div className="text-3xl font-bold text-purple-600">
+                    {wasteAnalysis.summary?.totalUnits || 0}
+                  </div>
+                  <div className="text-sm text-purple-800">Units Wasted</div>
+                </div>
                 <div className="bg-yellow-50 p-6 rounded-lg">
                   <div className="text-3xl font-bold text-yellow-600">
-                    ${wasteAnalysis.summary?.totalValue?.toFixed(2) || '0.00'}
+                    ₹{Number(wasteAnalysis.summary?.totalValue || 0).toFixed(2)}
                   </div>
-                  <div className="text-sm text-yellow-800">Value Lost</div>
+                  <div className="text-sm text-yellow-800">Value Lost (INR)</div>
                 </div>
                 <div className="bg-orange-50 p-6 rounded-lg">
                   <div className="text-3xl font-bold text-orange-600">
-                    ${wasteAnalysis.summary?.averageValuePerItem?.toFixed(2) || '0.00'}
+                    ₹{Number(wasteAnalysis.summary?.averageValuePerItem || 0).toFixed(2)}
                   </div>
-                  <div className="text-sm text-orange-800">Avg. Value/Item</div>
+                  <div className="text-sm text-orange-800">Avg. Value/Item (INR)</div>
+                </div>
+                <div className="bg-green-50 p-6 rounded-lg">
+                  <div className="text-3xl font-bold text-green-600">
+                    ₹{Number(wasteAnalysis.summary?.averageValuePerUnit || 0).toFixed(2)}
+                  </div>
+                  <div className="text-sm text-green-800">Avg. Value/Unit (INR)</div>
                 </div>
               </div>
 
@@ -287,7 +292,7 @@ const Reports = () => {
                         <span className="font-medium">{category}</span>
                         <div className="flex space-x-4 text-sm">
                           <span className="text-red-600">{data.count} items</span>
-                          <span className="text-yellow-600">${data.estimatedValue?.toFixed(2) || '0.00'}</span>
+                          <span className="text-yellow-600">₹{Number(data.estimatedValue || 0).toFixed(2)}</span>
                         </div>
                       </div>
                     ))}
@@ -308,7 +313,7 @@ const Reports = () => {
                         </div>
                         <div className="flex space-x-4 text-sm">
                           <span className="text-red-600">{item.daysExpired} days expired</span>
-                          <span className="text-yellow-600">${item.estimatedValue?.toFixed(2) || '0.00'}</span>
+                          <span className="text-yellow-600">₹{Number(item.estimatedValue || 0).toFixed(2)}</span>
                         </div>
                       </div>
                     ))}
@@ -394,6 +399,46 @@ const Reports = () => {
                     </div>
                   )}
 
+                  {/* Detailed Per-Item Nutrition */}
+                  {nutritionReport.items && nutritionReport.items.length > 0 && (
+                    <div className="bg-white border rounded-lg p-6">
+                      <h3 className="text-lg font-medium text-gray-900 mb-4">Per-Item Nutrition</h3>
+                      <div className="overflow-x-auto">
+                        <table className="min-w-full divide-y divide-gray-200 text-sm">
+                          <thead className="bg-gray-50">
+                            <tr>
+                              <th className="px-4 py-2 text-left font-semibold text-gray-700">Item</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Calories</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Protein (g)</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Carbs (g)</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Fat (g)</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Fiber (g)</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Sugar (g)</th>
+                              <th className="px-4 py-2 text-right font-semibold text-gray-700">Sodium (mg)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100">
+                            {nutritionReport.items.map((it) => (
+                              <tr key={it.id} className="hover:bg-gray-50">
+                                <td className="px-4 py-2">
+                                  <div className="font-medium text-gray-900">{it.name}</div>
+                                  <div className="text-xs text-gray-500">{it.brand || '—'} • {it.category}</div>
+                                </td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.calories ?? '—'}</td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.protein ?? '—'}</td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.carbohydrates ?? '—'}</td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.fat ?? '—'}</td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.fiber ?? '—'}</td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.sugar ?? '—'}</td>
+                                <td className="px-4 py-2 text-right">{it.nutrition?.sodium ?? '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Recommendations */}
                   {nutritionReport.recommendations && nutritionReport.recommendations.length > 0 && (
                     <div className="bg-blue-50 p-6 rounded-lg">
@@ -421,6 +466,31 @@ const Reports = () => {
           {/* Health Insights Tab */}
           {activeTab === 'health' && (
             <div className="space-y-6">
+              {/* Summary */}
+              {healthInsights.summary && (
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                  <div className="bg-gray-50 p-4 rounded text-center">
+                    <div className="text-2xl font-bold text-gray-700">{healthInsights.summary.totalFoods}</div>
+                    <div className="text-xs text-gray-500">Total Items</div>
+                  </div>
+                  <div className="bg-green-50 p-4 rounded text-center">
+                    <div className="text-2xl font-bold text-green-700">{healthInsights.summary.safe}</div>
+                    <div className="text-xs text-green-700">Safe</div>
+                  </div>
+                  <div className="bg-yellow-50 p-4 rounded text-center">
+                    <div className="text-2xl font-bold text-yellow-700">{healthInsights.summary.moderate}</div>
+                    <div className="text-xs text-yellow-700">Moderate</div>
+                  </div>
+                  <div className="bg-orange-50 p-4 rounded text-center">
+                    <div className="text-2xl font-bold text-orange-700">{healthInsights.summary.risky}</div>
+                    <div className="text-xs text-orange-700">Risky</div>
+                  </div>
+                  <div className="bg-red-50 p-4 rounded text-center">
+                    <div className="text-2xl font-bold text-red-700">{healthInsights.summary.harmful}</div>
+                    <div className="text-xs text-red-700">Harmful</div>
+                  </div>
+                </div>
+              )}
               {/* Allergen Exposure */}
               {healthInsights.allergenExposure && Object.keys(healthInsights.allergenExposure).length > 0 && (
                 <div className="bg-red-50 p-6 rounded-lg">
@@ -460,6 +530,97 @@ const Reports = () => {
                       <li key={index} className="text-green-800">• {rec}</li>
                     ))}
                   </ul>
+                </div>
+              )}
+
+              {/* Per-Food Risk Cards */}
+              {healthInsights.perFood && healthInsights.perFood.length > 0 && (
+                <div className="space-y-4">
+                  <h3 className="text-lg font-medium text-gray-900">Per-Food Health Analysis</h3>
+                  {healthInsights.perFood.map(item => (
+                    <div key={item.id} className="p-4 rounded-lg border flex flex-col md:flex-row md:items-start md:justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center space-x-3">
+                          <div className={`px-2 py-1 rounded text-xs font-semibold ${
+                            item.overallRisk === 'safe' ? 'bg-green-100 text-green-700' :
+                            item.overallRisk === 'moderate' ? 'bg-yellow-100 text-yellow-700' :
+                            item.overallRisk === 'risky' ? 'bg-orange-100 text-orange-700' :
+                            'bg-red-100 text-red-700'
+                          }`}>
+                            {item.overallRisk.toUpperCase()}
+                          </div>
+                          <div className="font-medium text-gray-900">{item.name}</div>
+                          {item.brand && <div className="text-gray-500">({item.brand})</div>}
+                        </div>
+                        {/* Details */}
+                        <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                          {item.risks.allergens && item.risks.allergens.length > 0 && (
+                            <div className="bg-red-50 border border-red-100 p-3 rounded">
+                              <div className="font-medium text-red-800 mb-1">Allergens</div>
+                              <ul className="text-red-700 list-disc ml-5">
+                                {item.risks.allergens.map((r, idx) => (
+                                  <li key={idx}>Contains {r.allergen} (found: {r.found})</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {item.risks.diseases && item.risks.diseases.length > 0 && (
+                            <div className="bg-yellow-50 border border-yellow-100 p-3 rounded">
+                              <div className="font-medium text-yellow-800 mb-1">Disease Risks</div>
+                              <ul className="text-yellow-700 list-disc ml-5">
+                                {item.risks.diseases.map((r, idx) => (
+                                  <li key={idx}>{r.disease}: {r.found} ({r.severity})</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {item.risks.drugs && item.risks.drugs.length > 0 && (
+                            <div className="bg-orange-50 border border-orange-100 p-3 rounded">
+                              <div className="font-medium text-orange-800 mb-1">Drug Interactions</div>
+                              <ul className="text-orange-700 list-disc ml-5">
+                                {item.risks.drugs.map((r, idx) => (
+                                  <li key={idx}>{r.medication}: {r.found} ({r.severity})</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {item.risks.symptoms && item.risks.symptoms.length > 0 && (
+                            <div className="bg-blue-50 border border-blue-100 p-3 rounded">
+                              <div className="font-medium text-blue-800 mb-1">Symptom Triggers</div>
+                              <ul className="text-blue-700 list-disc ml-5">
+                                {item.risks.symptoms.map((r, idx) => (
+                                  <li key={idx}>{r.symptom}: {r.found} ({r.severity})</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                        {item.recommendations && item.recommendations.length > 0 && (
+                          <div className="mt-3 text-sm text-gray-700">
+                            <div className="font-medium mb-1">Recommendations:</div>
+                            <ul className="list-disc ml-5">
+                              {item.recommendations.map((rec, idx) => (
+                                <li key={idx}>{rec}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                      {item.alternatives && item.alternatives.length > 0 && (
+                        <div className="mt-4 md:mt-0 md:ml-6 w-full md:w-64">
+                          <div className="text-sm font-medium text-gray-900 mb-2">Safer Alternatives</div>
+                          <div className="space-y-2">
+                            {item.alternatives.map(alt => (
+                              <div key={alt.id} className="p-2 bg-gray-50 rounded border">
+                                <div className="font-medium text-gray-800">{alt.name}</div>
+                                <div className="text-xs text-gray-500">{alt.brand} • {alt.category}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 

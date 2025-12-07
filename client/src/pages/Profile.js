@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
 import toast from 'react-hot-toast';
-import NotificationPreferences from '../components/NotificationPreferences';
+// Notification preferences are managed in the Notifications page; Profile keeps only contact info
 
 const defaultPrefs = {
   channels: {
@@ -44,25 +44,34 @@ const defaultProfile = {
 
 const Profile = () => {
   const [prefs, setPrefs] = useState(defaultPrefs);
+  const [contactInfo, setContactInfo] = useState({ email: '', phone: '', whatsapp: '', name: '' });
   const [profile, setProfile] = useState(defaultProfile);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isEditing, setIsEditing] = useState(true);
   const [savingPrefs, setSavingPrefs] = useState(false);
 
-  useEffect(() => {
-    const fetchData = async () => {
+  const fetchData = async () => {
       try {
         const [prefsRes, profileRes] = await Promise.all([
           api.get('/api/auth/notification-preferences'),
           api.get('/api/auth/profile'),
         ]);
         setPrefs({ ...defaultPrefs, ...prefsRes.data.data });
+        setContactInfo(prefsRes.data.data?.contactInfo || { email: '', phone: '', whatsapp: '', name: '' });
+        const u = profileRes.data.data.user;
+        const mapNames = (arr) => (arr || []).map((x) => {
+          if (typeof x === 'string') return x;
+          if (!x || typeof x !== 'object') return '';
+          const cand = x.name || x.label || x.title || x.disease || x.allergy || x.symptom || x.medication;
+          return cand ? String(cand) : '';
+        }).filter(Boolean);
         setProfile({
-          diseases: profileRes.data.data.user.diseases || [],
-          allergies: profileRes.data.data.user.allergies || [],
-          symptoms: profileRes.data.data.user.symptoms || [],
-          medications: profileRes.data.data.user.medications || [],
-          dietaryPreferences: profileRes.data.data.user.dietaryPreferences || [],
+          diseases: mapNames(u.diseases),
+          allergies: mapNames(u.allergies),
+          symptoms: mapNames(u.symptoms),
+          medications: mapNames(u.medications),
+          dietaryPreferences: u.dietaryPreferences || [],
         });
       } catch (e) {
         toast.error('Failed to load profile/settings');
@@ -70,6 +79,7 @@ const Profile = () => {
         setLoading(false);
       }
     };
+  useEffect(() => {
     fetchData();
     // eslint-disable-next-line
   }, []);
@@ -95,10 +105,18 @@ const Profile = () => {
     e.preventDefault();
     setSavingPrefs(true);
     try {
-      await api.put('/api/auth/notification-preferences', prefs);
-      toast.success('Notification settings updated!');
+      await api.put('/api/auth/notification-preferences', {
+        contactInfo: {
+          email: String(contactInfo.email || '').trim(),
+          phone: String(contactInfo.phone || '').trim(),
+          whatsapp: String(contactInfo.whatsapp || '').trim(),
+          name: String(contactInfo.name || '').trim()
+        }
+      });
+      toast.success('Contact information updated!');
+      await fetchData();
     } catch (e) {
-      toast.error('Failed to update notification settings');
+      toast.error('Failed to update contact information');
     } finally {
       setSavingPrefs(false);
     }
@@ -123,15 +141,32 @@ const Profile = () => {
         : [...prev.dietaryPreferences, pref],
     }));
   };
-  const [inputs, setInputs] = useState({ disease: '', allergy: '', symptom: '', medication: '', customDisease: '', customAllergy: '', customSymptom: '' });
+  const [inputs, setInputs] = useState({ disease: '', allergy: '', symptom: '', medication: '' });
   const handleInput = (e) => setInputs({ ...inputs, [e.target.name]: e.target.value });
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await api.put('/api/auth/profile', profile);
+      // Ensure pending selections in inputs are included
+      const ensureIncluded = (list, value) => {
+        const val = (value || '').trim();
+        if (!val) return list;
+        return list.includes(val) ? list : [...list, val];
+      };
+      const payload = {
+        ...profile,
+        diseases: ensureIncluded(profile.diseases, inputs.disease),
+        allergies: ensureIncluded(profile.allergies, inputs.allergy),
+        symptoms: ensureIncluded(profile.symptoms, inputs.symptom),
+        medications: ensureIncluded(profile.medications, inputs.medication)
+      };
+
+      await api.put('/api/auth/profile', payload);
       toast.success('Health profile updated!');
+      await fetchData();
+      setIsEditing(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) {
       toast.error('Failed to update health profile');
     } finally {
@@ -148,94 +183,129 @@ const Profile = () => {
   }
 
   return (
-    <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       <div className="bg-white shadow rounded-2xl p-8 mb-8">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">Profile Settings</h1>
-        <h2 className="text-lg font-semibold text-blue-700 mb-4">Health Profile</h2>
-        <form onSubmit={handleSaveProfile} className="space-y-8">
-          {/* Diseases */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Diseases</label>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {profile.diseases.map((d, i) => (
-                <span key={i} className="inline-flex items-center bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-medium">
-                  {d}
-                  <button type="button" className="ml-2 text-blue-400 hover:text-blue-700" onClick={() => handleRemoveFromList('diseases', i)}>&times;</button>
-                </span>
-              ))}
+        <div className="mb-4 flex items-center justify-between">
+          <h1 className="text-2xl font-bold text-gray-900">Your Health Profile</h1>
+          {!isEditing && (
+            <button onClick={() => setIsEditing(true)} className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-md hover:bg-indigo-700">Edit Profile</button>
+          )}
+        </div>
+        {!isEditing ? (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="p-4 rounded-lg border">
+                <div className="text-sm font-medium text-gray-500 mb-1">Diseases</div>
+                <div className="text-gray-900">{profile.diseases.join(', ') || '—'}</div>
+              </div>
+              <div className="p-4 rounded-lg border">
+                <div className="text-sm font-medium text-gray-500 mb-1">Allergies</div>
+                <div className="text-gray-900">{profile.allergies.join(', ') || '—'}</div>
+              </div>
+              <div className="p-4 rounded-lg border">
+                <div className="text-sm font-medium text-gray-500 mb-1">Symptoms</div>
+                <div className="text-gray-900">{profile.symptoms.join(', ') || '—'}</div>
+              </div>
+              <div className="p-4 rounded-lg border">
+                <div className="text-sm font-medium text-gray-500 mb-1">Medications</div>
+                <div className="text-gray-900">{profile.medications.join(', ') || '—'}</div>
+              </div>
             </div>
-            <div className="flex gap-2 mb-2">
-              <select name="disease" value={inputs.disease} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg">
-                <option value="">Select disease</option>
-                {DISEASES.map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
-              <button type="button" onClick={() => { handleAddToList('diseases', inputs.disease); setInputs({ ...inputs, disease: '' }); }} className="px-4 py-2 bg-blue-600 text-white rounded-lg">Add</button>
+            <div className="p-4 rounded-lg border">
+              <div className="text-sm font-medium text-gray-500 mb-1">Dietary Preferences</div>
+              <div className="text-gray-900">{profile.dietaryPreferences.join(', ') || '—'}</div>
             </div>
-            <div className="flex gap-2">
-              <input name="customDisease" value={inputs.customDisease || ''} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" placeholder="Add custom disease" />
-              <button type="button" onClick={() => { handleAddToList('diseases', inputs.customDisease); setInputs({ ...inputs, customDisease: '' }); }} className="px-4 py-2 bg-blue-500 text-white rounded-lg">Add Custom</button>
-            </div>
-          </div>
-          {/* Allergies */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Allergies</label>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {profile.allergies.map((a, i) => (
-                <span key={i} className="inline-flex items-center bg-red-100 text-red-800 px-3 py-1 rounded-full text-sm font-medium">
-                  {a}
-                  <button type="button" className="ml-2 text-red-400 hover:text-red-700" onClick={() => handleRemoveFromList('allergies', i)}>&times;</button>
-                </span>
-              ))}
-            </div>
-            <div className="flex gap-2 mb-2">
-              <select name="allergy" value={inputs.allergy} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg">
-                <option value="">Select allergy</option>
-                {ALLERGIES.map((a) => <option key={a} value={a}>{a}</option>)}
-              </select>
-              <button type="button" onClick={() => { handleAddToList('allergies', inputs.allergy); setInputs({ ...inputs, allergy: '' }); }} className="px-4 py-2 bg-red-600 text-white rounded-lg">Add</button>
-            </div>
-            <div className="flex gap-2">
-              <input name="customAllergy" value={inputs.customAllergy || ''} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" placeholder="Add custom allergy" />
-              <button type="button" onClick={() => { handleAddToList('allergies', inputs.customAllergy); setInputs({ ...inputs, customAllergy: '' }); }} className="px-4 py-2 bg-red-500 text-white rounded-lg">Add Custom</button>
+            <div>
+              <button onClick={() => setIsEditing(true)} className="px-5 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700">Edit</button>
             </div>
           </div>
-          {/* Symptoms */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Symptoms</label>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {profile.symptoms.map((s, i) => (
-                <span key={i} className="inline-flex items-center bg-yellow-100 text-yellow-800 px-3 py-1 rounded-full text-sm font-medium">
-                  {s}
-                  <button type="button" className="ml-2 text-yellow-400 hover:text-yellow-700" onClick={() => handleRemoveFromList('symptoms', i)}>&times;</button>
-                </span>
-              ))}
+        ) : (
+          <form onSubmit={handleSaveProfile} className="space-y-10">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            {/* Diseases */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-medium text-gray-700">Diseases</label>
+                <span className="text-xs text-gray-400">Choose all that apply</span>
+              </div>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {profile.diseases.map((d, i) => (
+                  <span key={i} className="inline-flex items-center bg-blue-50 text-blue-800 px-3 py-1 rounded-full text-xs font-medium border border-blue-200">
+                    {d}
+                    <button type="button" className="ml-2 text-blue-400 hover:text-blue-700" onClick={() => handleRemoveFromList('diseases', i)}>&times;</button>
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <select name="disease" value={inputs.disease} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                  <option value="">Select disease</option>
+                  {DISEASES.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+                <button type="button" onClick={() => { handleAddToList('diseases', inputs.disease); setInputs({ ...inputs, disease: '' }); }} className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">Add</button>
+              </div>
             </div>
-            <div className="flex gap-2 mb-2">
-              <select name="symptom" value={inputs.symptom} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg">
-                <option value="">Select symptom</option>
-                {SYMPTOMS.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-              <button type="button" onClick={() => { handleAddToList('symptoms', inputs.symptom); setInputs({ ...inputs, symptom: '' }); }} className="px-4 py-2 bg-yellow-500 text-white rounded-lg">Add</button>
+            {/* Allergies */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-medium text-gray-700">Allergies</label>
+                <span className="text-xs text-gray-400">Choose all that apply</span>
+              </div>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {profile.allergies.map((a, i) => (
+                  <span key={i} className="inline-flex items-center bg-red-50 text-red-800 px-3 py-1 rounded-full text-xs font-medium border border-red-200">
+                    {a}
+                    <button type="button" className="ml-2 text-red-400 hover:text-red-700" onClick={() => handleRemoveFromList('allergies', i)}>&times;</button>
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <select name="allergy" value={inputs.allergy} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                  <option value="">Select allergy</option>
+                  {ALLERGIES.map((a) => <option key={a} value={a}>{a}</option>)}
+                </select>
+                <button type="button" onClick={() => { handleAddToList('allergies', inputs.allergy); setInputs({ ...inputs, allergy: '' }); }} className="px-4 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700">Add</button>
+              </div>
             </div>
-            <div className="flex gap-2">
-              <input name="customSymptom" value={inputs.customSymptom || ''} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" placeholder="Add custom symptom" />
-              <button type="button" onClick={() => { handleAddToList('symptoms', inputs.customSymptom); setInputs({ ...inputs, customSymptom: '' }); }} className="px-4 py-2 bg-yellow-600 text-white rounded-lg">Add Custom</button>
+            {/* Symptoms */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-medium text-gray-700">Symptoms</label>
+                <span className="text-xs text-gray-400">Choose all that apply</span>
+              </div>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {profile.symptoms.map((s, i) => (
+                  <span key={i} className="inline-flex items-center bg-yellow-50 text-yellow-800 px-3 py-1 rounded-full text-xs font-medium border border-yellow-200">
+                    {s}
+                    <button type="button" className="ml-2 text-yellow-500 hover:text-yellow-700" onClick={() => handleRemoveFromList('symptoms', i)}>&times;</button>
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <select name="symptom" value={inputs.symptom} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                  <option value="">Select symptom</option>
+                  {SYMPTOMS.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+                <button type="button" onClick={() => { handleAddToList('symptoms', inputs.symptom); setInputs({ ...inputs, symptom: '' }); }} className="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700">Add</button>
+              </div>
             </div>
-          </div>
-          {/* Medications */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Medications</label>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {profile.medications.map((m, i) => (
-                <span key={i} className="inline-flex items-center bg-purple-100 text-purple-800 px-3 py-1 rounded-full text-sm font-medium">
-                  {m}
-                  <button type="button" className="ml-2 text-purple-400 hover:text-purple-700" onClick={() => handleRemoveFromList('medications', i)}>&times;</button>
-                </span>
-              ))}
-            </div>
-            <div className="flex gap-2">
-              <input name="medication" value={inputs.medication} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" placeholder="Add medication" />
-              <button type="button" onClick={() => { handleAddToList('medications', inputs.medication); setInputs({ ...inputs, medication: '' }); }} className="px-4 py-2 bg-purple-600 text-white rounded-lg">Add</button>
+            {/* Medications */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-medium text-gray-700">Medications</label>
+                <span className="text-xs text-gray-400">Add names you take regularly</span>
+              </div>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {profile.medications.map((m, i) => (
+                  <span key={i} className="inline-flex items-center bg-purple-50 text-purple-800 px-3 py-1 rounded-full text-xs font-medium border border-purple-200">
+                    {m}
+                    <button type="button" className="ml-2 text-purple-400 hover:text-purple-700" onClick={() => handleRemoveFromList('medications', i)}>&times;</button>
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input name="medication" value={inputs.medication} onChange={handleInput} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500" placeholder="e.g., Metformin" />
+                <button type="button" onClick={() => { handleAddToList('medications', inputs.medication); setInputs({ ...inputs, medication: '' }); }} className="px-4 py-2 bg-violet-600 text-white rounded-lg hover:bg-violet-700">Add</button>
+              </div>
             </div>
           </div>
           {/* Dietary Preferences */}
@@ -243,7 +313,7 @@ const Profile = () => {
             <label className="block text-sm font-medium text-gray-700 mb-2">Dietary Preferences</label>
             <div className="flex flex-wrap gap-2">
               {DIETARY_PREFS.map((pref) => (
-                <label key={pref} className={`px-4 py-2 rounded-lg cursor-pointer border ${profile.dietaryPreferences.includes(pref) ? 'bg-green-100 border-green-400 text-green-800 font-semibold' : 'bg-gray-50 border-gray-300 text-gray-700'}`}>
+                <label key={pref} className={`px-4 py-2 rounded-full cursor-pointer border text-sm ${profile.dietaryPreferences.includes(pref) ? 'bg-green-100 border-green-400 text-green-800 font-semibold' : 'bg-gray-50 border-gray-300 text-gray-700'}`}>
                   <input
                     type="checkbox"
                     checked={profile.dietaryPreferences.includes(pref)}
@@ -259,59 +329,78 @@ const Profile = () => {
             <button
               type="submit"
               disabled={saving}
-              className="px-6 py-3 bg-gradient-to-r from-blue-600 to-green-600 text-white font-semibold rounded-lg shadow-md hover:from-blue-700 hover:to-green-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 text-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-6 py-3 bg-gradient-to-r from-indigo-600 to-emerald-600 text-white font-semibold rounded-lg shadow-md hover:from-indigo-700 hover:to-emerald-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 text-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? 'Saving...' : 'Save Health Profile'}
             </button>
           </div>
-        </form>
+          </form>
+        )}
       </div>
-      {/* Notification Channels */}
-      <div className="mt-8">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">📢 Notification Channels</h3>
+      {/* Contact Information */}
+      <div className="mt-8 bg-white shadow rounded-2xl p-6">
+        <h3 className="text-lg font-medium text-gray-900 mb-4">📱 Contact Information</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[
-            { key: 'email', label: 'Email', icon: '📧', description: 'Get notifications via email' },
-            { key: 'sms', label: 'SMS', icon: '📱', description: 'Get text messages on your phone' },
-            { key: 'whatsapp', label: 'WhatsApp', icon: '💬', description: 'Get WhatsApp messages' },
-            { key: 'inApp', label: 'In-App', icon: '🔔', description: 'Show notifications in the app' }
-          ].map(channel => (
-            <div key={channel.key} className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
-              <div className="flex items-center space-x-3">
-                <span className="text-2xl">{channel.icon}</span>
-                <div>
-                  <div className="font-medium text-gray-900">{channel.label}</div>
-                  <div className="text-sm text-gray-500">{channel.description}</div>
-                </div>
-              </div>
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={profile.notificationPreferences?.channels?.[channel.key] || false}
-                  onChange={(e) => {
-                    const updatedProfile = {
-                      ...profile,
-                      notificationPreferences: {
-                        ...profile.notificationPreferences,
-                        channels: {
-                          ...profile.notificationPreferences?.channels,
-                          [channel.key]: e.target.checked
-                        }
-                      }
-                    };
-                    setProfile(updatedProfile);
-                  }}
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
-              </label>
-            </div>
-          ))}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+            <input
+              type="email"
+              value={contactInfo.email}
+              onChange={(e) => setContactInfo({ ...contactInfo, email: e.target.value })}
+              className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
+              placeholder="you@email.com"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Phone (with country code)</label>
+            <input
+              type="tel"
+              value={contactInfo.phone}
+              onChange={(e) => setContactInfo({ ...contactInfo, phone: e.target.value })}
+              className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
+              placeholder="+91XXXXXXXXXX"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">WhatsApp (with country code)</label>
+            <input
+              type="tel"
+              value={contactInfo.whatsapp}
+              onChange={(e) => setContactInfo({ ...contactInfo, whatsapp: e.target.value })}
+              className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
+              placeholder="+91XXXXXXXXXX"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Name (for messages)</label>
+            <input
+              type="text"
+              value={contactInfo.name}
+              onChange={(e) => setContactInfo({ ...contactInfo, name: e.target.value })}
+              className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
+              placeholder="Your name"
+            />
+          </div>
+        </div>
+        <div className="flex justify-end mt-4">
+          <button
+            onClick={handleSavePrefs}
+            disabled={savingPrefs}
+            className="px-5 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {savingPrefs ? 'Saving...' : 'Save Contact & Preferences'}
+          </button>
         </div>
       </div>
-      {/* Notification Preferences */}
-      <div className="mt-8">
-        <NotificationPreferences />
+
+      {/* Link to Notification Preferences */}
+      <div className="mt-6 flex justify-end">
+        <a
+          href="/notifications"
+          className="text-sm text-indigo-600 hover:text-indigo-800"
+        >
+          Configure notification channels and timing →
+        </a>
       </div>
     </div>
   );

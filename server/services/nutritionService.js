@@ -4,7 +4,7 @@ class NutritionService {
   constructor() {
     this.edamamAppId = process.env.EDAMAM_APP_ID;
     this.edamamAppKey = process.env.EDAMAM_APP_KEY;
-    this.spoonacularApiKey = process.env.SPOONACULAR_API_KEY;
+    this.spoonacularApiKey = process.env.SPOONACULAR_API_KEY || '79f0c33f21ab4e8287aac919bdb359e1';
     this.usdaApiKey = process.env.USDA_API_KEY;
   }
 
@@ -27,27 +27,62 @@ class NutritionService {
   }
 
   async getNutritionByName(foodName) {
+    console.log(`🔍 Searching nutrition for: ${foodName}`);
+    
+    // Try multiple APIs in sequence for better coverage
+    const apis = [
+      { name: 'Open Food Facts', method: () => this.getOpenFoodFactsByName(foodName) },
+      { name: 'Spoonacular', method: () => this.getSpoonacularNutrition(foodName) },
+      { name: 'Edamam', method: () => this.getEdamamNutrition(foodName) },
+      { name: 'USDA', method: () => this.getUSDANutrition(foodName) }
+    ];
+
+    for (const api of apis) {
+      try {
+        console.log(`📡 Trying ${api.name} API...`);
+        const result = await api.method();
+        if (result && this.hasValidNutritionData(result)) {
+          console.log(`✅ Found nutrition data from ${api.name}`);
+          return result;
+        }
+      } catch (error) {
+        console.log(`❌ ${api.name} API failed:`, error.message);
+      }
+    }
+
+    console.log(`❌ No nutrition data found for: ${foodName}`);
+    return null;
+  }
+
+  async getOpenFoodFactsByName(foodName) {
     try {
-      // Try Edamam API first
-      if (this.edamamAppId && this.edamamAppKey) {
-        return await this.getEdamamNutrition(foodName);
-      }
+      const searchUrl = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(foodName)}&search_simple=1&action=process&json=1&page_size=1`;
+      const response = await axios.get(searchUrl);
       
-      // Fallback to Spoonacular
-      if (this.spoonacularApiKey) {
-        return await this.getSpoonacularNutrition(foodName);
-      }
-      
-      // Fallback to USDA
-      if (this.usdaApiKey) {
-        return await this.getUSDANutrition(foodName);
+      if (response.data.products && response.data.products.length > 0) {
+        return this.parseOpenFoodFactsData(response.data.products[0]);
       }
       
       return null;
     } catch (error) {
-      console.error('Nutrition lookup failed:', error);
+      console.error('Open Food Facts search error:', error);
       return null;
     }
+  }
+
+  hasValidNutritionData(nutrition) {
+    if (!nutrition) return false;
+    
+    const hasMacros = nutrition.macronutrients && (
+      nutrition.macronutrients.calories > 0 ||
+      nutrition.macronutrients.protein > 0 ||
+      nutrition.macronutrients.carbohydrates > 0 ||
+      nutrition.macronutrients.fat > 0
+    );
+    
+    const hasIngredients = nutrition.ingredients && nutrition.ingredients.length > 0;
+    
+    return hasMacros || hasIngredients;
   }
 
   async getEdamamNutrition(foodName) {
@@ -69,6 +104,23 @@ class NutritionService {
 
   async getSpoonacularNutrition(foodName) {
     try {
+      // First try to find as ingredient
+      const ingredientResult = await this.getSpoonacularIngredient(foodName);
+      if (ingredientResult) return ingredientResult;
+
+      // Then try to find as product
+      const productResult = await this.getSpoonacularProduct(foodName);
+      if (productResult) return productResult;
+
+      return null;
+    } catch (error) {
+      console.error('Spoonacular API error:', error);
+      return null;
+    }
+  }
+
+  async getSpoonacularIngredient(foodName) {
+    try {
       const url = `https://api.spoonacular.com/food/ingredients/search`;
       const params = {
         apiKey: this.spoonacularApiKey,
@@ -84,7 +136,44 @@ class NutritionService {
       
       return null;
     } catch (error) {
-      console.error('Spoonacular API error:', error);
+      console.error('Spoonacular ingredient search error:', error);
+      return null;
+    }
+  }
+
+  async getSpoonacularProduct(foodName) {
+    try {
+      const url = `https://api.spoonacular.com/food/products/search`;
+      const params = {
+        apiKey: this.spoonacularApiKey,
+        query: foodName,
+        number: 1
+      };
+      
+      const response = await axios.get(url, { params });
+      if (response.data.products && response.data.products.length > 0) {
+        const product = response.data.products[0];
+        return await this.getSpoonacularProductNutrition(product.id);
+      }
+      
+      return null;
+    } catch (error) {
+      console.error('Spoonacular product search error:', error);
+      return null;
+    }
+  }
+
+  async getSpoonacularProductNutrition(productId) {
+    try {
+      const url = `https://api.spoonacular.com/food/products/${productId}`;
+      const params = {
+        apiKey: this.spoonacularApiKey
+      };
+      
+      const response = await axios.get(url, { params });
+      return this.parseSpoonacularData(response.data);
+    } catch (error) {
+      console.error('Spoonacular product API error:', error);
       return null;
     }
   }
@@ -196,51 +285,67 @@ class NutritionService {
         unit: 'grams'
       },
       macronutrients: {},
-      micronutrients: {}
+      micronutrients: {},
+      ingredients: data.ingredients || '',
+      allergens: data.allergens || []
     };
 
+    // Handle nutrition data from different Spoonacular endpoints
+    let nutrients = [];
+    
     if (data.nutrition && data.nutrition.nutrients) {
-      data.nutrition.nutrients.forEach(nutrient => {
-        switch (nutrient.name.toLowerCase()) {
-          case 'calories':
-            nutrition.macronutrients.calories = nutrient.amount;
-            break;
-          case 'protein':
-            nutrition.macronutrients.protein = nutrient.amount;
-            break;
-          case 'carbohydrates':
-            nutrition.macronutrients.carbohydrates = nutrient.amount;
-            break;
-          case 'fat':
-            nutrition.macronutrients.fat = nutrient.amount;
-            break;
-          case 'fiber':
-            nutrition.macronutrients.fiber = nutrient.amount;
-            break;
-          case 'sugar':
-            nutrition.macronutrients.sugar = nutrient.amount;
-            break;
-          case 'sodium':
-            nutrition.micronutrients.sodium = nutrient.amount;
-            break;
-          case 'potassium':
-            nutrition.micronutrients.potassium = nutrient.amount;
-            break;
-          case 'calcium':
-            nutrition.micronutrients.calcium = nutrient.amount;
-            break;
-          case 'iron':
-            nutrition.micronutrients.iron = nutrient.amount;
-            break;
-          case 'vitamin c':
-            nutrition.micronutrients.vitaminC = nutrient.amount;
-            break;
-          case 'vitamin a':
-            nutrition.micronutrients.vitaminA = nutrient.amount;
-            break;
-        }
-      });
+      nutrients = data.nutrition.nutrients;
+    } else if (data.nutrition && data.nutrition.caloricBreakdown) {
+      // Handle caloric breakdown format
+      nutrition.macronutrients.calories = data.nutrition.caloricBreakdown.percentProtein + 
+                                         data.nutrition.caloricBreakdown.percentCarbs + 
+                                         data.nutrition.caloricBreakdown.percentFat;
     }
+
+    // Parse nutrients
+    nutrients.forEach(nutrient => {
+      const name = nutrient.name?.toLowerCase() || '';
+      const amount = nutrient.amount || 0;
+
+      switch (name) {
+        case 'calories':
+          nutrition.macronutrients.calories = amount;
+          break;
+        case 'protein':
+          nutrition.macronutrients.protein = amount;
+          break;
+        case 'carbohydrates':
+          nutrition.macronutrients.carbohydrates = amount;
+          break;
+        case 'fat':
+          nutrition.macronutrients.fat = amount;
+          break;
+        case 'fiber':
+          nutrition.macronutrients.fiber = amount;
+          break;
+        case 'sugar':
+          nutrition.macronutrients.sugar = amount;
+          break;
+        case 'sodium':
+          nutrition.micronutrients.sodium = amount;
+          break;
+        case 'potassium':
+          nutrition.micronutrients.potassium = amount;
+          break;
+        case 'calcium':
+          nutrition.micronutrients.calcium = amount;
+          break;
+        case 'iron':
+          nutrition.micronutrients.iron = amount;
+          break;
+        case 'vitamin c':
+          nutrition.micronutrients.vitaminC = amount;
+          break;
+        case 'vitamin a':
+          nutrition.micronutrients.vitaminA = amount;
+          break;
+      }
+    });
 
     return nutrition;
   }

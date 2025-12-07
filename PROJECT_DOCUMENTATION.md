@@ -134,12 +134,16 @@ Reducing food waste saves money and resources. Personalized dietary management c
 - React Hot Toast notifications
 - Loading states and error handling
 
-#### 🔄 **In Progress (Phase 2)**
-- Food item CRUD operations
-- Food inventory dashboard
-- Basic expiry date tracking
+#### ✅ **Completed Features (Phase 2 & 3)**
+- **Food Inventory**: CRUD operations, dashboard, expiry tracking.
+- **AI Chef**: Recipe generation based on inventory ingredients (Google Gemini).
+- **Health Analysis**: AI-powered risk assessment for food items.
+- **Notifications**: Email, SMS, WhatsApp, and Real-time In-App alerts.
+- **OCR Integration**: Basic scanning functionality using Tesseract.js.
 
-#### 📋 **Planned Features (Phase 3+)**
+#### � **In Progress / Refinement**
+- Advanced Barcode Database integration
+- Performance optimization for AI fallback scenarios
 
 ### **User-Facing Features**
 - Add food (barcode, OCR, manual)
@@ -195,9 +199,12 @@ SmartBiteAI/
 - **OCR Accuracy:**  
   - Variability in packaging, lighting, and fonts.
   - Solution: Use image preprocessing and fallback to manual entry.
+- **AI API Quotas:**
+  - **Issue:** Free tier limits of Google Gemini API cause 429/404 errors.
+  - **Solution:** Implemented robust error handling to notify users of "Service Unavailable" and drafted fallback mock plans.
 - **Comprehensive Health Database:**  
   - No single source for all diseases/symptoms.
-  - Solution: Combine multiple APIs and allow custom user input.
+  - **Solution:** Combine tailored AI prompts with user-defined health profiles.
 - **Notification Deliverability:**  
   - Ensuring timely delivery across channels.
   - Solution: Use reliable services (Twilio, Nodemailer) and user preferences.

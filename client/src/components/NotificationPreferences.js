@@ -7,26 +7,16 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState({});
   const [preferences, setPreferences] = useState({
-    channels: {
-      email: true,
-      whatsapp: false,
-      sms: false,
-      inApp: true
-    },
-    expiryDays: 3,
-    notificationTime: '09:00',
-    types: {
-      expiry: true,
-      healthWarnings: true,
-      suggestions: true,
-      summaries: true
-    },
-    contactInfo: {
-      email: '',
-      phone: '',
-      whatsapp: '',
-      name: ''
-    }
+    email: true,
+    sms: false,
+    whatsapp: false,
+    inApp: true,
+    expiryReminders: true,
+    healthWarnings: true,
+    recommendations: true,
+    weeklySummary: true,
+    expiryReminderDays: 3,
+    notificationTime: '09:00'
   });
 
   useEffect(() => {
@@ -36,33 +26,10 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
   const fetchPreferences = async () => {
     try {
       setLoading(true);
-      const response = await api.get('/api/auth/notification-preferences');
+      const response = await api.get('/api/notifications/preferences');
       
       if (response.data.success) {
-        const data = response.data.data;
-        // Ensure proper structure with defaults
-        setPreferences({
-          channels: {
-            email: data.channels?.email ?? true,
-            whatsapp: data.channels?.whatsapp ?? false,
-            sms: data.channels?.sms ?? false,
-            inApp: data.channels?.inApp ?? true
-          },
-          expiryDays: data.expiryDays || 3,
-          notificationTime: data.notificationTime || '09:00',
-          types: {
-            expiry: data.types?.expiry ?? true,
-            healthWarnings: data.types?.healthWarnings ?? true,
-            suggestions: data.types?.suggestions ?? true,
-            summaries: data.types?.summaries ?? true
-          },
-          contactInfo: {
-            email: data.contactInfo?.email || '',
-            phone: data.contactInfo?.phone || '',
-            whatsapp: data.contactInfo?.whatsapp || '',
-            name: data.contactInfo?.name || ''
-          }
-        });
+        setPreferences(response.data.data);
       }
     } catch (error) {
       console.error('Failed to fetch preferences:', error);
@@ -72,33 +39,10 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
     }
   };
 
-  const handleChannelChange = (channel, value) => {
+  const handlePreferenceChange = (key, value) => {
     setPreferences(prev => ({
       ...prev,
-      channels: {
-        ...prev.channels,
-        [channel]: value
-      }
-    }));
-  };
-
-  const handleTypeChange = (type, value) => {
-    setPreferences(prev => ({
-      ...prev,
-      types: {
-        ...prev.types,
-        [type]: value
-      }
-    }));
-  };
-
-  const handleContactInfoChange = (field, value) => {
-    setPreferences(prev => ({
-      ...prev,
-      contactInfo: {
-        ...prev.contactInfo,
-        [field]: value
-      }
+      [key]: value
     }));
   };
 
@@ -106,27 +50,7 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
     try {
       setSaving(true);
       
-      // Validate required fields
-      if (!preferences.contactInfo.email) {
-        toast.error('Email address is required');
-        return;
-      }
-      
-      const payload = {
-        channels: preferences.channels,
-        expiryDays: parseInt(preferences.expiryDays),
-        notificationTime: preferences.notificationTime,
-        types: preferences.types,
-        contactInfo: {
-          email: preferences.contactInfo.email.trim(),
-          phone: preferences.contactInfo.phone.trim(),
-          whatsapp: preferences.contactInfo.whatsapp.trim()
-        }
-      };
-      
-      console.log('Saving preferences:', payload);
-      
-      const response = await api.put('/api/auth/notification-preferences', payload);
+      const response = await api.put('/api/notifications/preferences', { notificationPreferences: preferences });
       
       if (response.data.success) {
         toast.success('Notification preferences updated successfully!');
@@ -149,15 +73,62 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
     try {
       setTesting(prev => ({ ...prev, [type]: true }));
       
-      const response = await api.post('/api/auth/test-notification', { type });
+      const response = await api.post('/api/notifications/test', { 
+        type: 'test',
+        channel: type 
+      });
       
       if (response.data.success) {
-        toast.success(`Test ${type} notification sent successfully! Check your ${type === 'sms' ? 'phone' : type === 'whatsapp' ? 'WhatsApp' : 'email'}.`);
+        const data = response.data.data || {};
+        const results = data.results || {};
+        
+        // Check specific channel result
+        let successMessage = `Test ${type} notification sent! `;
+        
+        if (type === 'whatsapp' && results.whatsapp) {
+          if (results.whatsapp.success) {
+            successMessage += 'Check your WhatsApp for the message.';
+          } else {
+            successMessage = `WhatsApp test failed: ${results.whatsapp.error || 'Unknown error'}. Make sure your WhatsApp number is set in Profile and Twilio is configured.`;
+            toast.error(successMessage, { duration: 6000 });
+            return;
+          }
+        } else if (type === 'sms' && results.sms) {
+          if (results.sms.success) {
+            successMessage += 'Check your phone for the SMS.';
+          } else {
+            successMessage = `SMS test failed: ${results.sms.error || 'Unknown error'}. Make sure your phone number is set in Profile and Twilio is configured.`;
+            toast.error(successMessage, { duration: 6000 });
+            return;
+          }
+        } else if (type === 'email' && results.email) {
+          if (results.email.success) {
+            successMessage += 'Check your email inbox (and spam folder).';
+          } else {
+            successMessage = `Email test failed: ${results.email.error || 'Unknown error'}. Make sure email is configured in .env file.`;
+            toast.error(successMessage, { duration: 6000 });
+            return;
+          }
+        }
+        
+        toast.success(successMessage, { duration: 5000 });
+        
+        // Show detailed results in console for debugging
+        console.log('Test notification results:', {
+          channel: type,
+          results: data.results,
+          userInfo: data.userInfo
+        });
       }
     } catch (error) {
       console.error(`Test ${type} notification failed:`, error);
       const message = error.response?.data?.message || `Failed to send test ${type} notification`;
-      toast.error(message);
+      
+      if (message.includes('not set in profile')) {
+        toast.error(`${message} Go to Profile page to add your ${type === 'whatsapp' ? 'WhatsApp' : type === 'sms' ? 'phone' : 'email'} number.`, { duration: 7000 });
+      } else {
+        toast.error(message, { duration: 6000 });
+      }
     } finally {
       setTesting(prev => ({ ...prev, [type]: false }));
     }
@@ -196,83 +167,50 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
       </div>
 
       <div className="p-6 space-y-8">
-        {/* Contact Information */}
+        {/* Notification Channels */}
         <div>
-          <h3 className="text-lg font-medium text-gray-900 mb-4">📱 Contact Information</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Email Address *
+          <h3 className="text-lg font-medium text-gray-900 mb-4">📱 Notification Channels</h3>
+          <div className="space-y-3">
+            {[
+              { key: 'email', label: 'Email Notifications', icon: '📧' },
+              { key: 'sms', label: 'SMS Notifications', icon: '📱' },
+              { key: 'whatsapp', label: 'WhatsApp Notifications', icon: '💬' },
+              { key: 'inApp', label: 'In-App Notifications', icon: '🔔' }
+            ].map(channel => (
+              <label key={channel.key} className="flex items-center space-x-3">
+                <input
+                  type="checkbox"
+                  checked={preferences[channel.key] || false}
+                  onChange={(e) => handlePreferenceChange(channel.key, e.target.checked)}
+                  className="h-4 w-4 text-indigo-600 focus:ring-indigo-500 border-gray-300 rounded"
+                />
+                <span className="text-lg">{channel.icon}</span>
+                <span className="text-sm font-medium text-gray-700">{channel.label}</span>
               </label>
-              <input
-                type="email"
-                value={preferences.contactInfo.email}
-                onChange={(e) => handleContactInfoChange('email', e.target.value)}
-                className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
-                placeholder="your@email.com"
-              />
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Phone Number
-              </label>
-              <input
-                type="tel"
-                value={preferences.contactInfo.phone}
-                onChange={(e) => handleContactInfoChange('phone', e.target.value)}
-                className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
-                placeholder="+1234567890"
-              />
-              <p className="text-xs text-gray-500 mt-1">Include country code for SMS notifications</p>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                WhatsApp Number
-              </label>
-              <input
-                type="tel"
-                value={preferences.contactInfo.whatsapp}
-                onChange={(e) => handleContactInfoChange('whatsapp', e.target.value)}
-                className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
-                placeholder="+1234567890"
-              />
-              <p className="text-xs text-gray-500 mt-1">Include country code for WhatsApp notifications</p>
-            </div>
+            ))}
           </div>
         </div>
-
-
 
         {/* Notification Types */}
         <div>
           <h3 className="text-lg font-medium text-gray-900 mb-4">📋 Notification Types</h3>
           <div className="space-y-3">
             {[
-              { key: 'expiry', label: 'Expiry Alerts', icon: '⏰', description: 'Get notified when food is about to expire' },
-              { key: 'healthWarnings', label: 'Health Warnings', icon: '⚠️', description: 'Alerts for allergens and health risks' },
-              { key: 'suggestions', label: 'Smart Suggestions', icon: '💡', description: 'Recipe and meal suggestions' },
-              { key: 'summaries', label: 'Weekly Summaries', icon: '📊', description: 'Weekly reports and insights' }
+              { key: 'expiryReminders', label: 'Expiry Reminders', icon: '⏰' },
+              { key: 'healthWarnings', label: 'Health Warnings', icon: '⚠️' },
+              { key: 'recommendations', label: 'Smart Recommendations', icon: '💡' },
+              { key: 'weeklySummary', label: 'Weekly Summary', icon: '📊' }
             ].map(type => (
-              <div key={type.key} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
-                <div className="flex items-center space-x-3">
-                  <span className="text-xl">{type.icon}</span>
-                  <div>
-                    <div className="font-medium text-gray-900">{type.label}</div>
-                    <div className="text-sm text-gray-500">{type.description}</div>
-                  </div>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={preferences.types[type.key]}
-                    onChange={(e) => handleTypeChange(type.key, e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
-                </label>
-              </div>
+              <label key={type.key} className="flex items-center space-x-3">
+                <input
+                  type="checkbox"
+                  checked={preferences[type.key] || false}
+                  onChange={(e) => handlePreferenceChange(type.key, e.target.checked)}
+                  className="h-4 w-4 text-indigo-600 focus:ring-indigo-500 border-gray-300 rounded"
+                />
+                <span className="text-lg">{type.icon}</span>
+                <span className="text-sm font-medium text-gray-700">{type.label}</span>
+              </label>
             ))}
           </div>
         </div>
@@ -286,8 +224,8 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
                 Days Before Expiry
               </label>
               <select
-                value={preferences.expiryDays}
-                onChange={(e) => setPreferences(prev => ({ ...prev, expiryDays: parseInt(e.target.value) }))}
+                value={preferences.expiryReminderDays || 3}
+                onChange={(e) => handlePreferenceChange('expiryReminderDays', parseInt(e.target.value))}
                 className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
               >
                 {[1, 2, 3, 5, 7, 10, 14].map(days => (
@@ -304,11 +242,39 @@ const NotificationPreferences = ({ isModal = false, onClose = null }) => {
               </label>
               <input
                 type="time"
-                value={preferences.notificationTime}
-                onChange={(e) => setPreferences(prev => ({ ...prev, notificationTime: e.target.value }))}
+                value={preferences.notificationTime || '09:00'}
+                onChange={(e) => handlePreferenceChange('notificationTime', e.target.value)}
                 className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
               />
             </div>
+          </div>
+        </div>
+
+        {/* Test Notifications */}
+        <div>
+          <h3 className="text-lg font-medium text-gray-900 mb-4">🧪 Test Notifications</h3>
+          <div className="flex space-x-2">
+            <button
+              onClick={() => handleTestNotification('email')}
+              disabled={testing.email}
+              className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+            >
+              {testing.email ? 'Sending...' : 'Test Email'}
+            </button>
+            <button
+              onClick={() => handleTestNotification('sms')}
+              disabled={testing.sms}
+              className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-50"
+            >
+              {testing.sms ? 'Sending...' : 'Test SMS'}
+            </button>
+            <button
+              onClick={() => handleTestNotification('whatsapp')}
+              disabled={testing.whatsapp}
+              className="px-4 py-2 bg-green-500 text-white rounded hover:bg-green-600 disabled:opacity-50"
+            >
+              {testing.whatsapp ? 'Sending...' : 'Test WhatsApp'}
+            </button>
           </div>
         </div>
 

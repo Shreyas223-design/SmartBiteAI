@@ -18,7 +18,7 @@ const Notifications = () => {
   const fetchNotifications = async () => {
     try {
       const response = await api.get('/api/notifications');
-      
+
       if (response.data.success) {
         // Backend returns { notifications, total, unreadCount }
         const payload = response.data.data || {};
@@ -37,7 +37,7 @@ const Notifications = () => {
   const fetchPreferences = async () => {
     try {
       const response = await api.get('/api/notifications/preferences');
-      
+
       if (response.data.success) {
         setPreferences(response.data.data);
       }
@@ -49,7 +49,7 @@ const Notifications = () => {
   const fetchStats = async () => {
     try {
       const response = await api.get('/api/notifications/stats');
-      
+
       if (response.data.success) {
         setStats(response.data.data);
       }
@@ -61,9 +61,9 @@ const Notifications = () => {
   const markAsRead = async (notificationId) => {
     try {
       await api.patch(`/api/notifications/${notificationId}/read`, {});
-      
-      setNotifications(prev => 
-        prev.map(notif => 
+
+      setNotifications(prev =>
+        prev.map(notif =>
           notif._id === notificationId ? { ...notif, read: true } : notif
         )
       );
@@ -76,8 +76,8 @@ const Notifications = () => {
   const markAllAsRead = async () => {
     try {
       await api.patch('/api/notifications/read-all', {});
-      
-      setNotifications(prev => 
+
+      setNotifications(prev =>
         prev.map(notif => ({ ...notif, read: true }))
       );
       toast.success('All notifications marked as read');
@@ -90,8 +90,8 @@ const Notifications = () => {
   const deleteNotification = async (notificationId) => {
     try {
       await api.delete(`/api/notifications/${notificationId}`);
-      
-      setNotifications(prev => 
+
+      setNotifications(prev =>
         prev.filter(notif => notif._id !== notificationId)
       );
       toast.success('Notification deleted');
@@ -104,7 +104,7 @@ const Notifications = () => {
   const updatePreferences = async (newPreferences) => {
     try {
       await api.put('/api/notifications/preferences', { notificationPreferences: newPreferences });
-      
+
       setPreferences(newPreferences);
       toast.success('Notification preferences updated');
     } catch (error) {
@@ -116,7 +116,7 @@ const Notifications = () => {
   const sendTestNotification = async () => {
     try {
       await api.post('/api/notifications/test', {});
-      
+
       toast.success('Test notification sent!');
       setTimeout(fetchNotifications, 2000); // Refresh after 2 seconds
     } catch (error) {
@@ -149,7 +149,7 @@ const Notifications = () => {
         default: return 'border-l-gray-500';
       }
     })();
-    
+
     return `${baseColor} ${borderColor} border-l-4`;
   };
 
@@ -187,11 +187,10 @@ const Notifications = () => {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`${
-                    activeTab === tab.id
+                  className={`${activeTab === tab.id
                       ? 'border-indigo-500 text-indigo-600'
                       : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-                  } whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm flex items-center space-x-2`}
+                    } whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm flex items-center space-x-2`}
                 >
                   <span>{tab.icon}</span>
                   <span>{tab.name}</span>
@@ -359,10 +358,10 @@ const Notifications = () => {
                     Expiry Reminder Days
                   </label>
                   <select
-                    value={preferences.expiryReminderDays || 3}
+                    value={preferences.expiryDays || 3}
                     onChange={(e) => updatePreferences({
                       ...preferences,
-                      expiryReminderDays: parseInt(e.target.value)
+                      expiryDays: parseInt(e.target.value)
                     })}
                     className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"
                   >

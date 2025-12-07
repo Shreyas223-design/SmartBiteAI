@@ -13,7 +13,7 @@ const axios = require('axios');
 
 // Configure multer for file uploads
 const storage = multer.memoryStorage();
-const upload = multer({ 
+const upload = multer({
   storage: storage,
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
   fileFilter: (req, file, cb) => {
@@ -70,7 +70,7 @@ function normalizeCategory(inputCategory) {
 // Normalize allergens to match schema enum
 function normalizeAllergens(allergens) {
   if (!allergens) return [];
-  const allowed = new Set(['milk','eggs','fish','shellfish','tree-nuts','peanuts','wheat','soybeans','sesame']);
+  const allowed = new Set(['milk', 'eggs', 'fish', 'shellfish', 'tree-nuts', 'peanuts', 'wheat', 'soybeans', 'sesame']);
   const map = {
     'soy': 'soybeans',
     'soya': 'soybeans',
@@ -83,13 +83,44 @@ function normalizeAllergens(allergens) {
   const toArray = Array.isArray(allergens)
     ? allergens
     : String(allergens)
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
   return toArray
     .map(a => a.replace(/^en:/, '').trim().toLowerCase())
     .map(a => map[a] || a)
     .filter(a => allowed.has(a));
+}
+
+// Clean and normalize barcode value
+function cleanBarcode(barcode) {
+  if (!barcode || typeof barcode !== 'string') return '';
+
+  // Remove common prefixes and suffixes
+  let cleaned = barcode
+    .trim()
+    .replace(/^[-_\s]*UPC[:]?\s*/i, '') // Remove "UPC:" prefix
+    .replace(/^[-_\s]*EAN[:]?\s*/i, '') // Remove "EAN:" prefix
+    .replace(/^[-_\s]*ISBN[:]?\s*/i, '') // Remove "ISBN:" prefix
+    .replace(/[-_\s]*$/g, '') // Remove trailing dashes/spaces
+    .replace(/^[-_\s]*/g, '') // Remove leading dashes/spaces
+    .trim();
+
+  // Remove all non-numeric characters if it looks like a barcode
+  const numericOnly = cleaned.replace(/\D/g, '');
+
+  // If we have a valid numeric barcode (8-14 digits), use it
+  if (numericOnly.length >= 8 && numericOnly.length <= 14) {
+    return numericOnly;
+  }
+
+  // If cleaned version is still valid, use it
+  if (cleaned.length > 0 && cleaned.length <= 50) {
+    return cleaned;
+  }
+
+  // If barcode is malformed, return empty string (sparse index allows null/empty)
+  return '';
 }
 
 // List all food items for the authenticated user
@@ -120,8 +151,65 @@ router.post('/', auth, async (req, res) => {
     if (body.expiryDate) body.expiryDate = parseDateString(body.expiryDate);
     if (body.bestBeforeDate) body.bestBeforeDate = parseDateString(body.bestBeforeDate);
     if (body.manufacturedDate) body.manufacturedDate = parseDateString(body.manufacturedDate);
-    const food = new Food({ ...body, userId: req.user._id });
-    await food.save();
+
+    // Clean barcode if provided
+    if (body.barcode) {
+      const cleanedBarcode = cleanBarcode(body.barcode);
+      body.barcode = cleanedBarcode || undefined;
+    }
+
+    let food;
+    try {
+      food = new Food({ ...body, userId: req.user._id });
+      await food.save();
+    } catch (saveError) {
+      // Handle duplicate barcode error
+      if (saveError.code === 11000 && saveError.keyPattern && saveError.keyPattern.barcode) {
+        console.log('⚠️ Duplicate barcode detected, clearing barcode and retrying');
+        body.barcode = undefined;
+        food = new Food({ ...body, userId: req.user._id });
+        await food.save();
+      } else {
+        throw saveError;
+      }
+    }
+
+    // Get user for notifications
+    const user = await User.findById(req.user._id);
+
+    // Check for health risks and send notification
+    if (food.allergens && food.allergens.length > 0) {
+      const healthRisks = await healthRiskService.analyzeHealthRisks(user, food);
+      if (healthRisks && healthRisks.overallRisk !== 'safe') {
+        await notificationService.sendHealthRiskAlert(user, food, healthRisks);
+      }
+    }
+
+    // Send expiry reminder notification if food expires soon
+    if (food.expiryDate) {
+      const expiryDate = new Date(food.expiryDate);
+      const today = new Date();
+      const daysUntilExpiry = Math.ceil((expiryDate - today) / (1000 * 60 * 60 * 24));
+
+      if (daysUntilExpiry <= 3 && daysUntilExpiry >= 0) {
+        await notificationService.sendNotification(user, {
+          type: 'expiry_warning',
+          title: `⚠️ Food Expiring Soon: ${food.name}`,
+          message: `${food.name} ${food.brand ? `by ${food.brand}` : ''} expires in ${daysUntilExpiry} day${daysUntilExpiry === 1 ? '' : 's'}. Plan to use it soon!`,
+          foodItems: [{
+            name: food.name,
+            brand: food.brand,
+            expiryDate: food.expiryDate
+          }],
+          recommendations: [
+            'Plan a meal using this ingredient',
+            'Consider freezing if possible',
+            'Share with friends or family'
+          ]
+        });
+      }
+    }
+
     res.status(201).json({ success: true, message: 'Food item added.', data: food });
   } catch (error) {
     res.status(400).json({ success: false, message: 'Failed to add food item.', error: error.message });
@@ -135,12 +223,71 @@ router.put('/:id', auth, async (req, res) => {
     if (body.expiryDate) body.expiryDate = parseDateString(body.expiryDate);
     if (body.bestBeforeDate) body.bestBeforeDate = parseDateString(body.bestBeforeDate);
     if (body.manufacturedDate) body.manufacturedDate = parseDateString(body.manufacturedDate);
-    const food = await Food.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user._id },
-      body,
-      { new: true, runValidators: true }
-    );
-    if (!food) return res.status(404).json({ success: false, message: 'Food item not found.' });
+
+    // Clean barcode if provided
+    if (body.barcode !== undefined) {
+      const cleanedBarcode = cleanBarcode(body.barcode);
+      body.barcode = cleanedBarcode || undefined;
+    }
+
+    if (body.estimatedValue !== undefined) {
+      if (body.estimatedValue === null || String(body.estimatedValue).trim() === '') {
+        body.estimatedValue = null;
+      } else {
+        const num = parseFloat(body.estimatedValue);
+        body.estimatedValue = (!isNaN(num) && num >= 0) ? num : 0;
+      }
+    }
+    if (body.quantityInput !== undefined) {
+      body.quantityInput = typeof body.quantityInput === 'string' ? body.quantityInput : '';
+    }
+    if (body.productUnits !== undefined) {
+      body.productUnits = typeof body.productUnits === 'string' ? body.productUnits : '';
+    }
+
+    let food;
+    try {
+      // Find the food item first
+      food = await Food.findOne({ _id: req.params.id, userId: req.user._id });
+
+      if (!food) {
+        return res.status(404).json({ success: false, message: 'Food item not found.' });
+      }
+
+      // Update fields
+      Object.keys(body).forEach(key => {
+        if (body[key] !== undefined) {
+          food[key] = body[key];
+        }
+      });
+
+      // Update persistent status if date changed
+      if (food.expiryDate && (food.status === 'active' || food.status === 'expired')) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        const expiry = new Date(food.expiryDate);
+        expiry.setHours(0, 0, 0, 0);
+
+        if (expiry < today) {
+          food.status = 'expired';
+        } else {
+          food.status = 'active';
+        }
+      }
+
+      await food.save();
+    } catch (saveError) {
+      // Handle duplicate barcode error
+      if (saveError.code === 11000 && saveError.keyPattern && saveError.keyPattern.barcode) {
+        console.log('⚠️ Duplicate barcode detected, clearing barcode and retrying');
+        food.barcode = undefined;
+        await food.save();
+      } else {
+        throw saveError;
+      }
+    }
+
     res.json({ success: true, message: 'Food item updated.', data: food });
   } catch (error) {
     res.status(400).json({ success: false, message: 'Failed to update food item.', error: error.message });
@@ -233,7 +380,7 @@ router.get('/barcode/:barcode', auth, async (req, res) => {
   try {
     const { barcode } = req.params;
     const result = await barcodeService.lookupBarcode(barcode);
-    
+
     if (result.success) {
       // Also get nutrition information if available
       if (result.data.name) {
@@ -243,7 +390,7 @@ router.get('/barcode/:barcode', auth, async (req, res) => {
         }
       }
     }
-    
+
     res.json(result);
   } catch (error) {
     console.error('Barcode lookup failed:', error);
@@ -255,9 +402,9 @@ router.get('/barcode/:barcode', auth, async (req, res) => {
 router.get('/nutrition/lookup', auth, async (req, res) => {
   try {
     const { name, barcode, servingAmount, servingUnit } = req.query;
-    
+
     let nutrition = null;
-    
+
     if (barcode) {
       nutrition = await nutritionService.getNutritionByBarcode(barcode);
     } else if (name) {
@@ -265,16 +412,16 @@ router.get('/nutrition/lookup', auth, async (req, res) => {
     } else {
       return res.status(400).json({ success: false, message: 'Provide a name or barcode' });
     }
-    
+
     if (!nutrition) {
       return res.status(404).json({ success: false, message: 'Nutrition information not found' });
     }
-    
+
     // Adjust for serving size if provided
     if (servingAmount && servingUnit) {
       nutrition = nutritionService.calculateNutritionForServing(nutrition, parseFloat(servingAmount), servingUnit);
     }
-    
+
     res.json({ success: true, data: nutrition });
   } catch (error) {
     console.error('Nutrition lookup failed:', error);
@@ -286,14 +433,14 @@ router.get('/nutrition/lookup', auth, async (req, res) => {
 router.post('/health-risk/analyze', auth, async (req, res) => {
   try {
     const { foodData } = req.body;
-    
+
     if (!foodData) {
       return res.status(400).json({ success: false, message: 'Food data is required' });
     }
-    
+
     const user = await User.findById(req.user._id);
     const risks = await healthRiskService.analyzeHealthRisk(foodData, user);
-    
+
     res.json({ success: true, data: risks });
   } catch (error) {
     console.error('Health risk analysis failed:', error);
@@ -308,10 +455,10 @@ router.get('/:id/health-risk', auth, async (req, res) => {
     if (!food) {
       return res.status(404).json({ success: false, message: 'Food item not found' });
     }
-    
+
     const user = await User.findById(req.user._id);
     const risks = await healthRiskService.analyzeHealthRisk(food, user);
-    
+
     res.json({ success: true, data: risks });
   } catch (error) {
     console.error('Health risk analysis failed:', error);
@@ -324,9 +471,9 @@ router.get('/recommendations', auth, async (req, res) => {
   try {
     const user = await User.findById(req.user._id);
     const userFoods = await Food.find({ userId: req.user._id });
-    
+
     const recommendations = await recommendationService.getPersonalizedRecommendations(user, userFoods);
-    
+
     res.json({ success: true, data: recommendations });
   } catch (error) {
     console.error('Recommendations failed:', error);
@@ -339,11 +486,11 @@ router.get('/recipes/:recipeId', auth, async (req, res) => {
   try {
     const { recipeId } = req.params;
     const recipeDetails = await recommendationService.getRecipeDetails(recipeId);
-    
+
     if (!recipeDetails) {
       return res.status(404).json({ success: false, message: 'Recipe not found' });
     }
-    
+
     res.json({ success: true, data: recipeDetails });
   } catch (error) {
     console.error('Recipe details failed:', error);
@@ -355,16 +502,64 @@ router.get('/recipes/:recipeId', auth, async (req, res) => {
 router.get('/search/products', auth, async (req, res) => {
   try {
     const { query, limit = 10 } = req.query;
-    
+
     if (!query) {
       return res.status(400).json({ success: false, message: 'Search query is required' });
     }
-    
-    const result = await barcodeService.searchProductsByName(query, parseInt(limit));
+
+    // Set a maximum timeout for the entire search operation (20 seconds)
+    // This gives enough time for multiple API attempts
+    const searchTimeout = new Promise((resolve) => {
+      setTimeout(() => {
+        // Return suggestions if search takes too long
+        console.log('⚠️ Search timeout, returning suggestions');
+        const basicProduct = {
+          success: true,
+          source: 'Basic Entry (Timeout)',
+          products: [{
+            name: query.trim(),
+            brand: '',
+            barcode: '',
+            image: '',
+            category: '',
+            nutritionGrade: ''
+          }],
+          total: 1,
+          note: 'Search timed out. You can still add this product manually or try a more specific search term.'
+        };
+        resolve(basicProduct);
+      }, 20000); // 20 second timeout (increased to allow API attempts)
+    });
+
+    // Race between actual search and timeout
+    const result = await Promise.race([
+      barcodeService.searchProductsByName(query, parseInt(limit)),
+      searchTimeout
+    ]);
+
+    console.log(`📦 Search result: ${result.success ? 'Success' : 'Failed'} - Source: ${result.source || 'Unknown'}`);
+
     res.json(result);
   } catch (error) {
     console.error('Product search failed:', error);
-    res.status(500).json({ success: false, message: 'Failed to search products', error: error.message });
+
+    // Even on error, return a basic product so user can still proceed
+    const basicProduct = {
+      success: true,
+      source: 'Basic Entry (Error)',
+      products: [{
+        name: req.query.query || 'Product',
+        brand: '',
+        barcode: '',
+        image: '',
+        category: '',
+        nutritionGrade: ''
+      }],
+      total: 1,
+      note: 'Search encountered an error. You can still add this product manually.'
+    };
+
+    res.json(basicProduct);
   }
 });
 
@@ -376,27 +571,28 @@ router.post('/enhanced', auth, async (req, res) => {
       expiryDate: req.body.expiryDate,
       userId: req.user._id
     });
-    
+
     const { name, expiryDate, bestBeforeDate, manufacturedDate, category, brand, barcode, ingredients, allergens, storageLocation, notes } = req.body;
+    let { estimatedValue } = req.body;
     const reqQuantity = req.body.quantity;
-    
+
     // Validate required fields
     if (!name || !name.trim()) {
       console.log('❌ Validation failed: Missing name');
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Food name is required' 
+      return res.status(400).json({
+        success: false,
+        message: 'Food name is required'
       });
     }
-    
+
     if (!expiryDate) {
       console.log('❌ Validation failed: Missing expiry date');
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Expiry date is required' 
+      return res.status(400).json({
+        success: false,
+        message: 'Expiry date is required'
       });
     }
-    
+
     // Normalize quantity to schema shape
     let quantityAmount = 1;
     let quantityUnit = 'pieces';
@@ -413,6 +609,20 @@ router.post('/enhanced', auth, async (req, res) => {
       ? ingredients
       : (ingredients ? String(ingredients).split(',').map(s => s.trim()).filter(Boolean) : []);
 
+    // Parse estimatedValue to number if provided
+    let parsedEstimatedValue = null;
+    if (estimatedValue !== undefined && estimatedValue !== null && String(estimatedValue).trim() !== '') {
+      const num = parseFloat(estimatedValue);
+      if (!isNaN(num) && num >= 0) {
+        parsedEstimatedValue = num;
+      } else {
+        parsedEstimatedValue = 0; // treat invalid as 0 explicitly if user entered
+      }
+    }
+
+    // Clean and normalize barcode
+    const cleanedBarcode = cleanBarcode(barcode);
+
     const foodData = {
       name: name.trim(),
       expiryDate: parseDateString(expiryDate),
@@ -422,45 +632,117 @@ router.post('/enhanced', auth, async (req, res) => {
         amount: quantityAmount,
         unit: quantityUnit
       },
+      quantityInput: typeof req.body.quantityInput === 'string' ? req.body.quantityInput : '',
+      productUnits: typeof req.body.productUnits === 'string' ? req.body.productUnits : '',
       category: normalizeCategory(category),
       brand: brand || '',
-      barcode: barcode || '',
+      barcode: cleanedBarcode || undefined, // Use undefined instead of empty string for sparse index
       ingredients: normalizedIngredients,
       allergens: normalizeAllergens(allergens),
-      entryMethod: barcode ? 'barcode' : (req.body._fromOCR ? 'ocr' : 'manual'),
+      estimatedValue: parsedEstimatedValue,
+      entryMethod: cleanedBarcode ? 'barcode' : (req.body._fromOCR ? 'ocr' : 'manual'),
       userId: req.user._id,
       createdAt: new Date(),
       updatedAt: new Date()
     };
-    
-    console.log('💾 Creating food item:', foodData);
-    
-    const food = new Food(foodData);
-    const savedFood = await food.save();
-    
+
+    console.log('💾 Creating food item:', {
+      ...foodData,
+      barcode: cleanedBarcode || '(empty)'
+    });
+
+    let savedFood;
+    try {
+      const food = new Food(foodData);
+      savedFood = await food.save();
+    } catch (saveError) {
+      // Handle duplicate barcode error
+      if (saveError.code === 11000 && saveError.keyPattern && saveError.keyPattern.barcode) {
+        console.log('⚠️ Duplicate barcode detected, clearing barcode and retrying');
+
+        // Clear barcode and try again
+        foodData.barcode = undefined;
+        const food = new Food(foodData);
+        savedFood = await food.save();
+
+        console.log('✅ Food item saved without barcode (duplicate detected)');
+      } else {
+        throw saveError; // Re-throw if it's a different error
+      }
+    }
+
     console.log('✅ Food item saved successfully:', {
       id: savedFood._id,
       name: savedFood.name,
       expiryDate: savedFood.expiryDate
     });
-    
-    res.status(201).json({ 
-      success: true, 
-      message: 'Food item added successfully! 🎉', 
+
+    // Get user for notifications
+    const user = await User.findById(req.user._id);
+
+    // Check for health risks and send notification
+    if (savedFood.allergens && savedFood.allergens.length > 0 && user) {
+      try {
+        const healthRisks = await healthRiskService.analyzeHealthRisks(user, savedFood);
+        if (healthRisks && healthRisks.overallRisk !== 'safe') {
+          await notificationService.sendHealthRiskAlert(user, savedFood, healthRisks);
+          console.log(`⚠️ Health risk alert sent for ${savedFood.name}`);
+        }
+      } catch (healthError) {
+        console.error('Health risk check failed:', healthError.message);
+      }
+    }
+
+    // Send expiry reminder notification if food expires soon
+    if (savedFood.expiryDate && user) {
+      try {
+        const expiryDate = new Date(savedFood.expiryDate);
+        const today = new Date();
+        const daysUntilExpiry = Math.ceil((expiryDate - today) / (1000 * 60 * 60 * 24));
+
+        const preferences = user.notificationPreferences || {};
+        const expiryDays = preferences.expiryDays || 3;
+
+        if (daysUntilExpiry <= expiryDays && daysUntilExpiry >= 0) {
+          await notificationService.sendNotification(user, {
+            type: 'expiry_warning',
+            title: `⚠️ Food Expiring Soon: ${savedFood.name}`,
+            message: `${savedFood.name} ${savedFood.brand ? `by ${savedFood.brand}` : ''} expires in ${daysUntilExpiry} day${daysUntilExpiry === 1 ? '' : 's'}. Plan to use it soon!`,
+            foodItems: [{
+              name: savedFood.name,
+              brand: savedFood.brand,
+              expiryDate: savedFood.expiryDate
+            }],
+            recommendations: [
+              'Plan a meal using this ingredient',
+              'Consider freezing if possible',
+              'Share with friends or family'
+            ]
+          });
+          console.log(`📅 Expiry warning sent for ${savedFood.name} (expires in ${daysUntilExpiry} days)`);
+        }
+      } catch (expiryError) {
+        console.error('Expiry notification failed:', expiryError.message);
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      message: 'Food item added successfully! 🎉',
       data: {
         food: savedFood
       }
     });
-    
+
   } catch (error) {
     console.error('❌ Food creation failed:', {
       error: error.message,
       stack: error.stack,
       body: req.body
     });
-    
-    res.status(500).json({ 
-      success: false, 
+
+    res.status(500).json({
+      success: false,
       message: 'Failed to add food item: ' + error.message
     });
   }
@@ -472,7 +754,7 @@ router.get('/expiring/:days', auth, async (req, res) => {
     const days = parseInt(req.params.days) || 3;
     const checkDate = new Date();
     checkDate.setDate(checkDate.getDate() + days);
-    
+
     const expiringFoods = await Food.find({
       userId: req.user._id,
       expiryDate: {
@@ -480,7 +762,7 @@ router.get('/expiring/:days', auth, async (req, res) => {
         $lte: checkDate
       }
     }).sort({ expiryDate: 1 });
-    
+
     res.json({ success: true, data: expiringFoods });
   } catch (error) {
     console.error('Get expiring foods failed:', error);
@@ -495,14 +777,14 @@ router.get('/stats/dashboard', auth, async (req, res) => {
     const now = new Date();
     const threeDaysFromNow = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
     const oneWeekFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    
+
     const [totalFoods, expiredFoods, expiringSoon, expiringThisWeek] = await Promise.all([
       Food.countDocuments({ userId }),
       Food.countDocuments({ userId, expiryDate: { $lt: now } }),
       Food.countDocuments({ userId, expiryDate: { $gte: now, $lte: threeDaysFromNow } }),
       Food.countDocuments({ userId, expiryDate: { $gte: now, $lte: oneWeekFromNow } })
     ]);
-    
+
     const stats = {
       totalFoods,
       expiredFoods,
@@ -510,7 +792,7 @@ router.get('/stats/dashboard', auth, async (req, res) => {
       expiringThisWeek,
       healthyFoods: totalFoods - expiredFoods // Simplified calculation
     };
-    
+
     res.json({ success: true, data: stats });
   } catch (error) {
     console.error('Dashboard stats failed:', error);

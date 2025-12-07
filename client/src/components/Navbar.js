@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import NotificationBell from './NotificationBell';
 
 const Navbar = () => {
   const { user, logout } = useAuth();
@@ -20,6 +21,7 @@ const Navbar = () => {
     { name: 'Add Food', href: '/add-food', icon: '➕' },
     { name: 'Notifications', href: '/notifications', icon: '🔔' },
     { name: 'Reports', href: '/reports', icon: '📈' },
+    { name: 'AI Chef', href: '/smart-recipes', icon: '🧑‍🍳' },
   ];
 
   return (
@@ -52,6 +54,9 @@ const Navbar = () => {
 
           {/* User Menu */}
           <div className="flex items-center space-x-2">
+            {/* Notification Bell */}
+            <NotificationBell />
+
             <div className="relative">
               <button
                 onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}

@@ -109,6 +109,21 @@ const userSchema = new mongoose.Schema({
     enum: ['vegetarian', 'vegan', 'keto', 'paleo', 'halal', 'kosher', 'gluten-free', 'dairy-free', 'low-sodium', 'low-sugar']
   }],
   
+  // In-app Notifications
+  notifications: [{
+    title: { type: String, required: true },
+    message: { type: String, required: true },
+    type: { type: String, default: 'info' },
+    read: { type: Boolean, default: false },
+    createdAt: { type: Date, default: Date.now },
+    foodItems: [{
+      name: String,
+      brand: String,
+      expiryDate: Date
+    }],
+    recommendations: [String]
+  }],
+
   // Notification Preferences
   notificationPreferences: {
     channels: {

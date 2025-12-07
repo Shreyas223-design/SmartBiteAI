@@ -134,25 +134,36 @@ class HealthRiskService {
     };
 
     try {
+      // Normalize user profile arrays to string name arrays
+      const allergyNames = (userProfile.allergies || []).map(a => (typeof a === 'string' ? a : (a.name || ''))).filter(Boolean);
+      const diseaseNames = (userProfile.diseases || []).map(d => (typeof d === 'string' ? d : (d.name || ''))).filter(Boolean);
+      const medicationNames = (userProfile.medications || []).map(m => (typeof m === 'string' ? m : (m.name || ''))).filter(Boolean);
+      const symptomNames = (userProfile.symptoms || []).map(s => (typeof s === 'string' ? s : (s.name || ''))).filter(Boolean);
+
       // Check for allergen risks
-      if (userProfile.allergies && userProfile.allergies.length > 0) {
-        risks.allergens = this.checkAllergenRisks(food, userProfile.allergies);
+      if (allergyNames.length > 0) {
+        risks.allergens = this.checkAllergenRisks(food, allergyNames);
       }
 
       // Check for disease-related risks
-      if (userProfile.diseases && userProfile.diseases.length > 0) {
-        risks.diseases = this.checkDiseaseRisks(food, userProfile.diseases);
+      if (diseaseNames.length > 0) {
+        risks.diseases = this.checkDiseaseRisks(food, diseaseNames);
       }
 
       // Check for drug interactions
-      if (userProfile.medications && userProfile.medications.length > 0) {
-        risks.drugInteractions = this.checkDrugInteractions(food, userProfile.medications);
+      if (medicationNames.length > 0) {
+        risks.drugInteractions = this.checkDrugInteractions(food, medicationNames);
       }
 
       // Check for symptom triggers
-      if (userProfile.symptoms && userProfile.symptoms.length > 0) {
-        risks.symptoms = this.checkSymptomTriggers(food, userProfile.symptoms);
+      if (symptomNames.length > 0) {
+        risks.symptoms = this.checkSymptomTriggers(food, symptomNames);
       }
+
+      // Adjust severities for dietary preferences (e.g., low-sugar)
+      this.adjustForDietaryPreferences(risks, {
+        dietaryPreferences: userProfile.dietaryPreferences || []
+      });
 
       // Calculate overall risk level
       risks.overallRisk = this.calculateOverallRisk(risks);
@@ -198,6 +209,8 @@ class HealthRiskService {
     const risks = [];
     const ingredients = this.extractIngredients(food);
     const nutrition = food.nutrition || {};
+    const name = (food.name || '').toLowerCase();
+    const category = (food.category || '').toLowerCase();
 
     userDiseases.forEach(disease => {
       const diseaseData = this.diseaseRiskDatabase[disease.toLowerCase()];
@@ -205,13 +218,15 @@ class HealthRiskService {
 
       // Check avoid list
       diseaseData.avoid.forEach(avoidItem => {
-        if (ingredients.some(ingredient => ingredient.toLowerCase().includes(avoidItem.toLowerCase())) ||
-            this.checkNutritionContent(nutrition, avoidItem)) {
+        const inIngredients = ingredients.some(ingredient => ingredient.toLowerCase().includes(avoidItem.toLowerCase()));
+        const inNutrition = this.checkNutritionContent(nutrition, avoidItem, true);
+        const heuristicHigh = this.heuristicHighRiskFor(disease.toLowerCase(), { name, category, ingredients });
+        if (inIngredients || inNutrition || heuristicHigh) {
           risks.push({
             type: 'disease',
             disease: disease,
-            severity: 'risky',
-            found: avoidItem,
+            severity: heuristicHigh ? 'risky' : 'risky',
+            found: inIngredients ? avoidItem : (inNutrition ? `${avoidItem} (high)` : 'heuristic'),
             consequence: diseaseData.consequences.shortTerm,
             longTermConsequence: diseaseData.consequences.longTerm,
             recommendation: `Avoid due to ${disease}. Contains ${avoidItem}.`
@@ -330,6 +345,7 @@ class HealthRiskService {
     // Also check food name and brand for common allergens
     if (food.name) ingredients.push(food.name);
     if (food.brand) ingredients.push(food.brand);
+    if (food.category) ingredients.push(food.category);
 
     return ingredients;
   }
@@ -370,6 +386,33 @@ class HealthRiskService {
     }
 
     return value > 0;
+  }
+
+  heuristicHighRiskFor(disease, ctx) {
+    // Heuristic for common cases when nutrition data is missing
+    // Focus: diabetes → high sugar items like glucose biscuits, cookies, sweets, soda, juice
+    if (disease !== 'diabetes') return false;
+    const { name, category, ingredients } = ctx;
+    const hay = `${name} ${category} ${ingredients.join(' ').toLowerCase()}`;
+    const sugarKeywords = ['glucose', 'sugar', 'sucrose', 'fructose', 'corn syrup', 'syrup', 'jaggery', 'sweet', 'maltodextrin'];
+    const sugaryFoodKeywords = ['biscuit', 'cookie', 'sweet', 'chocolate', 'candy', 'cake', 'pastry', 'soft drink', 'soda', 'juice', 'dessert'];
+    const hasSugar = sugarKeywords.some(k => hay.includes(k));
+    const looksSugary = sugaryFoodKeywords.some(k => hay.includes(k));
+    return hasSugar || looksSugary;
+  }
+
+  adjustForDietaryPreferences(risks, userCtx) {
+    const prefs = (userCtx.dietaryPreferences || []).map(p => String(p).toLowerCase());
+    const prefersLowSugar = prefs.includes('low-sugar') || prefs.includes('low sugar');
+    if (prefersLowSugar) {
+      // If any diabetes-related disease risk exists, escalate moderate → risky
+      risks.diseases = risks.diseases.map(r => {
+        if (String(r.disease).toLowerCase() === 'diabetes' && (r.found?.includes('sugar') || r.found?.includes('glucose') || r.found === 'heuristic')) {
+          return { ...r, severity: r.severity === 'moderate' ? 'risky' : r.severity };
+        }
+        return r;
+      });
+    }
   }
 
   calculateOverallRisk(risks) {

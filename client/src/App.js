@@ -11,12 +11,13 @@ import FoodInventory from './pages/FoodInventory';
 import AddFood from './pages/AddFood';
 import Notifications from './pages/Notifications';
 import Reports from './pages/Reports';
+import SmartRecipes from './pages/SmartRecipes';
 import './App.css';
 
 // Protected Route Component
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
-  
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -24,14 +25,14 @@ const ProtectedRoute = ({ children }) => {
       </div>
     );
   }
-  
+
   return user ? children : <Navigate to="/login" />;
 };
 
 // Public Route Component (redirects to dashboard if already logged in)
 const PublicRoute = ({ children }) => {
   const { user, loading } = useAuth();
-  
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -39,7 +40,7 @@ const PublicRoute = ({ children }) => {
       </div>
     );
   }
-  
+
   return user ? <Navigate to="/dashboard" /> : children;
 };
 
@@ -48,7 +49,7 @@ function App() {
     <AuthProvider>
       <Router>
         <div className="App min-h-screen bg-gray-50">
-          <Toaster 
+          <Toaster
             position="top-right"
             toastOptions={{
               duration: 4000,
@@ -72,7 +73,7 @@ function App() {
               },
             }}
           />
-          
+
           <Routes>
             {/* Public Routes */}
             <Route path="/login" element={
@@ -85,7 +86,7 @@ function App() {
                 <Register />
               </PublicRoute>
             } />
-            
+
             {/* Protected Routes */}
             <Route path="/" element={
               <ProtectedRoute>
@@ -140,8 +141,16 @@ function App() {
                 </div>
               </ProtectedRoute>
             } />
+            <Route path="/smart-recipes" element={
+              <ProtectedRoute>
+                <div>
+                  <Navbar />
+                  <SmartRecipes />
+                </div>
+              </ProtectedRoute>
+            } />
           </Routes>
-    </div>
+        </div>
       </Router>
     </AuthProvider>
   );

@@ -38,13 +38,22 @@ api.interceptors.response.use(
       data: error.response?.data,
       message: error.message
     });
-    
+
     if (error.response?.status === 401) {
       // Token expired or invalid
       console.log('🔐 Authentication failed - redirecting to login');
       localStorage.removeItem('token');
       window.location.href = '/login';
       toast.error('Session expired. Please login again.');
+    } else if (error.response?.status === 429) {
+      // Rate limit exceeded
+      const warning = error.response?.data?.message || 'Usage limit exceeded. Please try again later.';
+      console.warn('⏳ Rate Limit:', warning);
+      toast.error(warning, { icon: '⏳', duration: 5000 });
+    } else if (error.response?.status === 503) {
+      const serviceError = error.response?.data?.message || 'Service unavailable';
+      console.warn('⛔ Service Unavailable:', serviceError);
+      toast.error(serviceError, { icon: '⛔', duration: 6000 });
     } else if (error.response?.status === 500) {
       const serverError = error.response?.data?.message || 'Internal server error';
       console.error('🚨 Server Error:', serverError);
@@ -61,7 +70,7 @@ api.interceptors.response.use(
       console.error('❓ Other Error:', message);
       toast.error(message);
     }
-    
+
     return Promise.reject(error);
   }
 );
